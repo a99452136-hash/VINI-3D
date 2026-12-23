@@ -31,7 +31,7 @@ struct WardrobeModView: View {
         NavigationStack {
             WardrobeModWebView(model: model)
                 .ignoresSafeArea(.container, edges: .bottom)
-                .navigationTitle("Tesxturas")
+                .navigationTitle("TEXTURAS")
                 .navigationBarTitleDisplayMode(.inline)
         }
         .onAppear { model.refreshAppliedState() }

@@ -73,7 +73,7 @@ struct ContentView: View {
                             tabNavigation.select(section.rawValue)
                         }
                     } label: {
-                        Label(section == .wardrobeMod ? "Tesxturas" : language.text(section.titleKey), systemImage: section.systemImage)
+                        Label(section == .wardrobeMod ? "Texturas" : language.text(section.titleKey), systemImage: section.systemImage)
                             .fontWeight(section.rawValue == tabNavigation.selectedTab ? .semibold : .regular)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
