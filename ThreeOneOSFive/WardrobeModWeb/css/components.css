@@ -1,0 +1,209 @@
+/* ==========================================================================
+   Componentes del panel: formulario, botones, resumen y estados.
+   ========================================================================== */
+
+.panel-title {
+  margin: 0 0 16px;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin: 10px 0;
+}
+
+.form-row label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.row-icon.category-icon {
+  display: block;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+}
+
+.form-divider {
+  height: 1px;
+  margin: 18px 0;
+  background: var(--border);
+}
+
+.select-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.select-wrap::after {
+  content: "▾";
+  position: absolute;
+  top: 50%;
+  right: 14px;
+  color: var(--muted);
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+select {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 36px 10px 12px;
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+select:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+select option {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* Botones secundarios (acciones rapidas y cancelar) */
+.secondary-button {
+  flex: 1;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.secondary-button:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.mix-tools {
+  display: flex;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+/* Zona de descarga */
+.download-area {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.selection-caption {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+}
+
+.selection-summary {
+  min-height: 36px;
+  margin: 0 0 16px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.download {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+  padding: 12px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.download:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.download:disabled {
+  background: var(--surface-3);
+  border-color: var(--border);
+  color: var(--muted);
+  opacity: 1;
+}
+
+.download svg {
+  width: 17px;
+  height: 17px;
+}
+
+.download-secondary {
+  margin-top: 10px;
+  background: transparent;
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.download-secondary:hover:not(:disabled) {
+  background: var(--surface-3);
+  filter: none;
+}
+
+.status {
+  min-height: 18px;
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.status.error {
+  color: var(--danger);
+}
+
+/* Badges del visor */
+.character-name {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+}
+
+.badge {
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .form-row {
+    grid-template-columns: 104px minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .row-icon.category-icon {
+    flex-basis: 28px;
+    width: 28px;
+    height: 28px;
+  }
+}

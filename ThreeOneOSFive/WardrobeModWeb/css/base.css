@@ -1,0 +1,101 @@
+/* ==========================================================================
+   Base: variables, reset minimo y tipografia.
+   Los estilos son deliberadamente neutros y faciles de reemplazar en un rediseño.
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  --bg: #0d1014;
+  --surface: #151920;
+  --surface-2: #1c222b;
+  --surface-3: #232a35;
+  --border: #2b3340;
+  --border-strong: #3d4859;
+
+  --text: #eef1f5;
+  --muted: #8b95a3;
+  --accent: #7aa7ff;
+  --accent-contrast: #0c1426;
+  --success: #8fd18f;
+  --danger: #ff8a8a;
+
+  --radius: 10px;
+  --radius-lg: 14px;
+  --font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 var(--font);
+  overflow-x: hidden;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin-top: 0;
+}
+
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+a {
+  color: inherit;
+}
+
+img {
+  max-width: 100%;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.noscript {
+  padding: 20px;
+  text-align: center;
+  color: var(--danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

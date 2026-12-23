@@ -1,0 +1,140 @@
+/* ==========================================================================
+   Selector visual de prendas (<dialog> + buscador + lista con miniaturas).
+   ========================================================================== */
+
+.select-wrap.picker-ready::after {
+  display: none;
+}
+
+.picker-ready > select {
+  display: none;
+}
+
+.item-picker-button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+}
+
+.item-picker-button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.item-picker-button::after {
+  content: "▾";
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.item-picker-button img,
+.item-picker-option img {
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+}
+
+.item-picker-button span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.item-picker-dialog {
+  width: min(460px, calc(100% - 28px));
+  max-height: 80vh;
+  padding: 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.item-picker-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.item-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.item-picker-close {
+  padding: 6px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.item-picker-close:hover {
+  background: var(--surface-3);
+}
+
+.item-picker-search {
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.item-picker-list {
+  display: grid;
+  gap: 4px;
+  max-height: 55vh;
+  overflow: auto;
+}
+
+.item-picker-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 54px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: left;
+}
+
+.item-picker-option:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+}
+
+.item-picker-option[aria-selected="true"] {
+  border-color: var(--accent);
+  background: var(--surface-3);
+}
+
+.item-picker-option:focus-visible,
+.item-picker-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.item-picker-empty {
+  margin: 0;
+  padding: 16px;
+  color: var(--muted);
+  text-align: center;
+}

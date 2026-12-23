@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Guardarropa de Mods</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="./data/wardrobe-b6178fca57b6.gz" as="fetch" crossorigin>
+  <link rel="stylesheet" href="./css/base.css">
+  <link rel="stylesheet" href="./css/layout.css">
+  <link rel="stylesheet" href="./css/components.css">
+  <link rel="stylesheet" href="./css/viewer.css">
+  <link rel="stylesheet" href="./css/picker.css">
+  <link rel="stylesheet" href="./css/progress.css">
+</head>
+<body>
+  <header class="topbar">
+    <span class="app-title">Guardarropa de Mods</span>
+    <span class="version-label" id="platform-label"></span>
+  </header>
+
+  <main class="workspace">
+    <!-- Visor 3D -->
+    <section class="stage" aria-label="Vista previa del personaje">
+      <div class="stage-head">
+        <span class="character-name">ALOK</span>
+        <span class="badge" id="preview-badge">VISTA 3D</span>
+      </div>
+      <div id="viewport">
+        <img id="fallback" alt="">
+        <div id="preview-message" class="preview-message" role="status">Abriendo ALOK…</div>
+      </div>
+      <div class="stage-footer">
+        <p id="preview-hint" class="preview-hint" hidden></p>
+        <div class="view-tools">
+          <button class="small-button" id="rotate" type="button" aria-pressed="false" title="Girar automáticamente el personaje">↻ Girar</button>
+          <button class="small-button" id="front" type="button" title="Volver a la vista frontal">Restablecer</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Controles del guardarropa -->
+    <section class="panel" aria-label="Seleccionar prendas">
+      <h2 class="panel-title">Seleccionar prendas</h2>
+      <form id="wardrobe-form">
+        <div hidden>
+          <select id="character" name="character"><option value="alok" selected>Alok</option></select>
+        </div>
+
+        <div class="form-row">
+          <label for="version">Versión</label>
+          <div class="select-wrap">
+            <select id="version" name="version">
+              <option value="android-normal">Android · FF normal</option>
+              <option value="android-max">Android · FF MAX</option>
+              <option value="ios-normal">iOS · FF normal</option>
+              <option value="ios-max">iOS · FF MAX</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-divider"></div>
+
+        <div class="form-row">
+          <label for="hair"><img class="row-icon category-icon" src="./assets/category-icons/hair.webp" alt="" aria-hidden="true" width="32" height="32"><span class="row-label">Cabello</span></label>
+          <div class="select-wrap"><select id="hair" name="hair"></select></div>
+        </div>
+        <div class="form-row">
+          <label for="top"><img class="row-icon category-icon" src="./assets/category-icons/top.webp" alt="" aria-hidden="true" width="32" height="32"><span class="row-label">Camiseta</span></label>
+          <div class="select-wrap"><select id="top" name="top"></select></div>
+        </div>
+        <div class="form-row">
+          <label for="bottom"><img class="row-icon category-icon" src="./assets/category-icons/bottom.webp" alt="" aria-hidden="true" width="32" height="32"><span class="row-label">Pantalón</span></label>
+          <div class="select-wrap"><select id="bottom" name="bottom"></select></div>
+        </div>
+        <div class="form-row">
+          <label for="shoes"><img class="row-icon category-icon" src="./assets/category-icons/shoes.webp" alt="" aria-hidden="true" width="32" height="32"><span class="row-label">Calzado</span></label>
+          <div class="select-wrap"><select id="shoes" name="shoes"></select></div>
+        </div>
+        <div class="form-row">
+          <label for="mask"><img class="row-icon category-icon" src="./assets/category-icons/mask.webp" alt="" aria-hidden="true" width="32" height="32"><span class="row-label">Máscara</span></label>
+          <div class="select-wrap"><select id="mask" name="mask"></select></div>
+        </div>
+        <div class="form-row">
+          <label for="face"><img class="row-icon category-icon" src="./assets/category-icons/face.webp" alt="" aria-hidden="true" width="32" height="32"><span class="row-label">Rostro</span></label>
+          <div class="select-wrap"><select id="face" name="face"></select></div>
+        </div>
+
+        <div class="form-divider"></div>
+
+        <div class="form-row">
+          <label for="action"><img class="row-icon category-icon" src="./assets/category-icons/action.webp" alt="" aria-hidden="true" width="32" height="32"><span class="row-label">Acción</span></label>
+          <div class="select-wrap"><select id="action" name="action"></select></div>
+        </div>
+      </form>
+
+      <div class="mix-tools">
+        <button id="randomize" type="button" class="secondary-button">Aleatorio</button>
+        <button id="reset" type="button" class="secondary-button">Restablecer</button>
+      </div>
+
+      <div class="download-area">
+        <p class="selection-caption">Selección actual</p>
+        <p class="selection-summary" id="selection-summary" aria-live="polite"></p>
+        <button class="download" id="download" type="button" disabled>
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>
+          <span id="download-label">Aplicar</span>
+        </button>
+        <button class="download download-secondary" id="download-all" type="button" disabled>
+          <span id="download-all-label">Aplicar 4 versiones</span>
+        </button>
+        <p id="status" class="status" role="status" aria-live="polite"></p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal de progreso de exportación -->
+  <div id="mod-progress" hidden role="dialog" aria-modal="true" aria-labelledby="mod-progress-title">
+    <div class="mod-progress-card">
+      <div class="mod-progress-top">
+        <div class="mod-progress-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>
+        </div>
+        <div class="mod-progress-title-wrap">
+          <p class="mod-progress-kicker">Aplicar mod</p>
+          <div class="mod-progress-heading">
+            <span id="mod-progress-title">Aplicando mod</span>
+            <span id="mod-progress-percent">0%</span>
+          </div>
+        </div>
+      </div>
+      <div class="mod-progress-track"><progress id="mod-progress-bar" max="100" value="0"></progress></div>
+      <p id="mod-progress-step" class="mod-progress-status" aria-live="polite">Preparando las prendas…</p>
+      <button type="button" id="mod-cancel" class="secondary-button">CANCELAR</button>
+      <p class="mod-progress-note">Mantén esta página abierta mientras se empaquetan los datos.</p>
+    </div>
+  </div>
+
+  <noscript><p class="noscript">Activa JavaScript para elegir prendas y crear el archivo.</p></noscript>
+
+  <!-- Librerías y arranque -->
+  <script src="./vendor/fflate.js"></script>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

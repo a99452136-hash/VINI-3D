@@ -1,0 +1,94 @@
+/* ==========================================================================
+   Visor 3D: contenedor, canvas, mensajes de estado y controles de camara.
+   ========================================================================== */
+
+#viewport {
+  position: relative;
+  height: 600px;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 50% 45%, #262b36 0%, #191d25 55%, #151920 100%);
+  touch-action: none;
+}
+
+#viewport canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+#fallback {
+  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.preview-message {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  padding: 32px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.preview-message.hidden {
+  display: none;
+}
+
+.preview-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.view-tools {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.small-button {
+  min-width: 36px;
+  padding: 7px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.small-button:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.small-button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+@media (max-width: 1024px) {
+  #viewport {
+    height: 500px;
+  }
+}
+
+@media (max-width: 640px) {
+  #viewport {
+    height: 460px;
+  }
+
+  .small-button {
+    padding: 7px 9px;
+    font-size: 11px;
+  }
+}

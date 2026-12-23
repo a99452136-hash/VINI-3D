@@ -1,0 +1,121 @@
+/* ==========================================================================
+   Modal de progreso de exportacion.
+   ========================================================================== */
+
+#mod-progress {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.mod-progress-card {
+  width: min(440px, 100%);
+  padding: 24px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.mod-progress-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.mod-progress-icon {
+  display: grid;
+  flex: 0 0 46px;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.mod-progress-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.mod-progress-title-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.mod-progress-kicker {
+  margin: 0 0 3px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.mod-progress-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+#mod-progress-percent {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.mod-progress-track {
+  margin-bottom: 12px;
+}
+
+.mod-progress-card progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.mod-progress-card progress::-webkit-progress-bar {
+  background: var(--surface-3);
+}
+
+.mod-progress-card progress::-webkit-progress-value {
+  background: var(--accent);
+}
+
+.mod-progress-card progress::-moz-progress-bar {
+  background: var(--accent);
+}
+
+.mod-progress-status {
+  min-height: 34px;
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+#mod-cancel {
+  flex: none;
+  width: 100%;
+  min-height: 42px;
+}
+
+.mod-progress-note {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
