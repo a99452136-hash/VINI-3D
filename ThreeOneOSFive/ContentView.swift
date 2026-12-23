@@ -55,7 +55,7 @@ struct ContentView: View {
                 sectionContent(section)
                     .tabItem {
                         CompactTabLabel(
-                            title: language.text(section.titleKey),
+                            title: section == .wardrobeMod ? "Texturas" : language.text(section.titleKey),
                             systemImage: section.systemImage
                         )
                     }
