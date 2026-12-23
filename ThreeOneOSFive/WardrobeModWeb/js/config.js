@@ -34,9 +34,8 @@ export const PAYLOADS = {
     bytes: 5789396,
   },
   export: {
-    // Payload filtrado a iOS (normal/max) para reducir peso. Revertible: restaurar bins originales y bytes.
-    urls: ['./data/export-ios-f5626d75adfe.bin'],
-    bytes: 24516654,
+    urls: ['./data/export-f5626d75adfe-0.bin', './data/export-f5626d75adfe-1.bin'],
+    bytes: 30708227,
   },
 };
 
