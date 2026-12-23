@@ -1,6 +1,7 @@
 ﻿import SwiftUI
 import WebKit
 import UIKit
+import Network
 
 private enum WardrobeModTarget {
     static let projectID = UUID(uuidString: "A1B2C3D4-1111-4F00-9105-00A10B0D0001")!
@@ -37,64 +38,157 @@ struct WardrobeModView: View {
     }
 }
 
-/// Sirve los archivos del bundle WardrobeModWeb por un esquema custom.
-/// Esto evita las restricciones de file:// en WKWebView (módulos ES, fetch, workers).
-private final class WardrobeSchemeHandler: NSObject, WKURLSchemeHandler {
+/// Servidor HTTP minimo en 127.0.0.1 que sirve los archivos de WardrobeModWeb.
+/// Un origen http real evita las restricciones de file:// y de esquemas custom en
+/// WKWebView (modulos ES, fetch, workers desde blob, localStorage, WebGL).
+private final class WardrobeLocalServer {
     private let root: URL
+    private let queue = DispatchQueue(label: "wardrobe.local-server")
+    private var listener: NWListener?
+    private var reportedStart = false
+    private(set) var port: UInt16 = 0
 
     init(root: URL) {
         self.root = root.standardizedFileURL
     }
 
-    func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
-        guard let url = urlSchemeTask.request.url else { return }
-
-        let rawPath = url.path.removingPercentEncoding ?? url.path
-        let relative = rawPath.hasPrefix("/") ? String(rawPath.dropFirst()) : rawPath
-        let resolved = relative.isEmpty ? "index.html" : relative
-        let fileURL = root.appendingPathComponent(resolved).standardizedFileURL
-
-        // Evita salir del directorio raíz.
-        guard fileURL.path.hasPrefix(root.path) else {
-            respondNotFound(urlSchemeTask, url: url)
-            return
-        }
+    func start(completion: @escaping (UInt16?) -> Void) {
+        let parameters = NWParameters.tcp
+        parameters.allowLocalEndpointReuse = true
+        // Solo loopback: el servidor nunca queda expuesto en la red local.
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
 
         do {
-            let data = try Data(contentsOf: fileURL, options: [.mappedIfSafe])
-            let mime = Self.mimeType(for: fileURL.pathExtension)
-            let response = HTTPURLResponse(
-                url: url,
-                statusCode: 200,
-                httpVersion: "HTTP/1.1",
-                headerFields: [
-                    "Content-Type": mime,
-                    "Content-Length": String(data.count),
-                    "Access-Control-Allow-Origin": "*",
-                    "Cache-Control": "no-cache"
-                ]
-            )!
-            urlSchemeTask.didReceive(response)
-            urlSchemeTask.didReceive(data)
-            urlSchemeTask.didFinish()
+            let listener = try NWListener(using: parameters)
+            self.listener = listener
+            listener.stateUpdateHandler = { [weak self] state in
+                guard let self, !self.reportedStart else { return }
+                switch state {
+                case .ready:
+                    guard let rawPort = listener.port?.rawValue else { return }
+                    self.reportedStart = true
+                    self.port = rawPort
+                    completion(rawPort)
+                case .failed, .cancelled:
+                    self.reportedStart = true
+                    completion(nil)
+                default:
+                    break
+                }
+            }
+            listener.newConnectionHandler = { [weak self] connection in
+                self?.handle(connection)
+            }
+            listener.start(queue: queue)
         } catch {
-            respondNotFound(urlSchemeTask, url: url)
+            completion(nil)
         }
     }
 
-    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
+    func stop() {
+        listener?.cancel()
+        listener = nil
+    }
 
-    private func respondNotFound(_ task: WKURLSchemeTask, url: URL) {
-        let body = Data("Not found".utf8)
-        let response = HTTPURLResponse(
-            url: url,
-            statusCode: 404,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "text/plain; charset=utf-8", "Content-Length": String(body.count)]
-        )!
-        task.didReceive(response)
-        task.didReceive(body)
-        task.didFinish()
+    private func handle(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        receive(connection, buffer: Data())
+    }
+
+    private func receive(_ connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self else {
+                connection.cancel()
+                return
+            }
+            var accumulated = buffer
+            if let data {
+                accumulated.append(data)
+            }
+            if let headerEnd = accumulated.range(of: Data("\r\n\r\n".utf8)) {
+                let head = String(decoding: accumulated[accumulated.startIndex..<headerEnd.lowerBound], as: UTF8.self)
+                let firstLine = head.components(separatedBy: "\r\n").first ?? ""
+                let parts = firstLine.split(separator: " ").map(String.init)
+                let method = parts.first ?? "GET"
+                let target = parts.count > 1 ? parts[1] : "/"
+                self.respond(connection: connection, method: method, target: target)
+                return
+            }
+            if error != nil || isComplete || accumulated.count > 1_048_576 {
+                connection.cancel()
+                return
+            }
+            self.receive(connection, buffer: accumulated)
+        }
+    }
+
+    private func respond(connection: NWConnection, method: String, target: String) {
+        var pathOnly = target
+        if let queryIndex = pathOnly.firstIndex(of: "?") {
+            pathOnly = String(pathOnly[..<queryIndex])
+        }
+        if let hashIndex = pathOnly.firstIndex(of: "#") {
+            pathOnly = String(pathOnly[..<hashIndex])
+        }
+        let decoded = pathOnly.removingPercentEncoding ?? pathOnly
+        var relative = decoded.hasPrefix("/") ? String(decoded.dropFirst()) : decoded
+        if relative.isEmpty {
+            relative = "index.html"
+        }
+
+        let fileURL = root.appendingPathComponent(relative).standardizedFileURL
+        guard fileURL.path == root.path || fileURL.path.hasPrefix(root.path + "/") else {
+            send(
+                connection: connection,
+                status: "403 Forbidden",
+                data: Data("Forbidden".utf8),
+                contentType: "text/plain; charset=utf-8",
+                includeBody: method != "HEAD"
+            )
+            return
+        }
+
+        guard let data = try? Data(contentsOf: fileURL, options: [.mappedIfSafe]) else {
+            send(
+                connection: connection,
+                status: "404 Not Found",
+                data: Data("Not found".utf8),
+                contentType: "text/plain; charset=utf-8",
+                includeBody: method != "HEAD"
+            )
+            return
+        }
+
+        send(
+            connection: connection,
+            status: "200 OK",
+            data: data,
+            contentType: Self.mimeType(for: fileURL.pathExtension),
+            includeBody: method != "HEAD"
+        )
+    }
+
+    private func send(
+        connection: NWConnection,
+        status: String,
+        data: Data,
+        contentType: String,
+        includeBody: Bool
+    ) {
+        var head = "HTTP/1.1 \(status)\r\n"
+        head += "Content-Type: \(contentType)\r\n"
+        head += "Content-Length: \(data.count)\r\n"
+        head += "Access-Control-Allow-Origin: *\r\n"
+        head += "Cache-Control: no-store\r\n"
+        head += "Connection: close\r\n\r\n"
+
+        var payload = Data(head.utf8)
+        if includeBody {
+            payload.append(data)
+        }
+        connection.send(content: payload, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
     }
 
     private static func mimeType(for ext: String) -> String {
@@ -120,6 +214,7 @@ private final class WardrobeSchemeHandler: NSObject, WKURLSchemeHandler {
 @MainActor
 private final class WardrobeModWebModel: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate {
     let webView: WKWebView
+    private let server: WardrobeLocalServer?
     private var pendingApplyVersion: String?
 
     override init() {
@@ -127,23 +222,30 @@ private final class WardrobeModWebModel: NSObject, ObservableObject, WKScriptMes
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let controller = WKUserContentController()
-        let script = WKUserScript(
-            source: "window.__WARDROBE_APP_MODE__ = true;",
+        let hasAppliedReceipt = DevicePatchService.latestReceipt(projectID: WardrobeModTarget.projectID) != nil
+        let bootScript = """
+        window.__WARDROBE_APP_MODE__ = true;
+        window.__WARDROBE_INITIAL_APPLIED__ = \(hasAppliedReceipt ? "true" : "false");
+        """
+        controller.addUserScript(WKUserScript(
+            source: bootScript,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
-        )
-        controller.addUserScript(script)
+        ))
         config.userContentController = controller
-
-        if let root = Bundle.main.url(forResource: "WardrobeModWeb", withExtension: nil) {
-            config.setURLSchemeHandler(WardrobeSchemeHandler(root: root), forURLScheme: "wardrobe-app")
-        }
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.isOpaque = false
         webView.backgroundColor = UIColor.systemBackground
         webView.scrollView.backgroundColor = UIColor.systemBackground
         self.webView = webView
+
+        if let root = Bundle.main.url(forResource: "WardrobeModWeb", withExtension: nil) {
+            self.server = WardrobeLocalServer(root: root)
+        } else {
+            self.server = nil
+        }
+
         super.init()
         controller.add(self, name: "wardrobeMod")
         webView.navigationDelegate = self
@@ -151,14 +253,23 @@ private final class WardrobeModWebModel: NSObject, ObservableObject, WKScriptMes
     }
 
     func load() {
-        // Carga por esquema custom para evitar restricciones CORS/file:// con módulos ES, fetch y workers.
-        if Bundle.main.url(forResource: "WardrobeModWeb", withExtension: nil) != nil,
-           let url = URL(string: "wardrobe-app://local/index.html") {
-            webView.load(URLRequest(url: url))
+        guard let server else {
+            loadFallback()
             return
         }
+        server.start { [weak self] port in
+            Task { @MainActor in
+                guard let self else { return }
+                guard let port, let url = URL(string: "http://127.0.0.1:\(port)/index.html") else {
+                    self.loadFallback()
+                    return
+                }
+                self.webView.load(URLRequest(url: url))
+            }
+        }
+    }
 
-        // Fallback (no esperado): carga directa por file URL.
+    private func loadFallback() {
         guard let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "WardrobeModWeb") else {
             return
         }

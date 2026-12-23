@@ -182,17 +182,17 @@ export function initWardrobe({ assets, onExport, onExportAll }) {
     $('download-all').disabled = exporting || !file;
     if (appMode) {
       $('download-all').style.display = 'none';
-      $('download-label').textContent = exporting ? 'Aplicando?' : applied ? 'Restaurar' : 'Aplicar';
+      $('download-label').textContent = exporting ? 'Aplicando…' : applied ? 'Restaurar' : 'Aplicar';
     } else {
       $('download-all').style.display = '';
-      $('download-all-label').textContent = exporting ? 'Preparando archivo?' : 'Crear 4 versiones';
+      $('download-all-label').textContent = exporting ? 'Preparando archivo…' : 'Crear 4 versiones';
       $('download-label').textContent = exporting
-        ? 'Preparando archivo?'
+        ? 'Preparando archivo…'
         : file
           ? file.dynamic
-            ? 'Crear archivo mod ? ' + (currentAssets.mixEngine.bases[getVersion()].physicalSize / 1048576).toFixed(2) + ' MB'
-            : 'Descargar ' + currentAssets.characterName + ' original ? ' + (file.bytes / 1048576).toFixed(2) + ' MB'
-          : 'Esta combinaci?n no tiene datos de exportaci?n';
+            ? 'Crear archivo mod · ' + (currentAssets.mixEngine.bases[getVersion()].physicalSize / 1048576).toFixed(2) + ' MB'
+            : 'Descargar ' + currentAssets.characterName + ' original · ' + (file.bytes / 1048576).toFixed(2) + ' MB'
+          : 'Esta combinación no tiene datos de exportación';
     }
 
     const status = $('status');
@@ -202,15 +202,15 @@ export function initWardrobe({ assets, onExport, onExportAll }) {
         ? applied
           ? 'Mod aplicado. Puedes restaurar para volver al estado anterior.'
           : ''
-        : 'Esta combinaci?n no tiene datos para aplicar.';
+        : 'Esta combinación no tiene datos para aplicar.';
     } else {
       status.textContent = file
         ? FIELDS.every((field) => picked(field, sel).default)
-          ? 'Archivo original de la versi?n seleccionada.'
+          ? 'Archivo original de la versión seleccionada.'
           : ''
         : currentAssets.mixExportDeferred.includes(getVersion())
-          ? 'La exportaci?n de combinaciones para esta versi?n se a?adir? cuando haya m?s datos.'
-          : 'Esta combinaci?n no tiene datos de exportaci?n.';
+          ? 'La exportación de combinaciones para esta versión se añadirá cuando haya más datos.'
+          : 'Esta combinación no tiene datos de exportación.';
     }
 
     window.dispatchEvent(new CustomEvent('wardrobe-change', { detail: sel }));
@@ -321,6 +321,10 @@ export function initWardrobe({ assets, onExport, onExportAll }) {
     populate();
     updateVersionLabels();
     update();
+  });
+
+  window.addEventListener('wardrobe-apply-state', (event) => {
+    if (event.detail?.source === 'native') update();
   });
 
   $('download').addEventListener('click', () => {

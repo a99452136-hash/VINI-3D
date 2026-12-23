@@ -24,16 +24,26 @@ async function boot() {
   window.__WARDROBE_APP_MODE__ = APP_MODE.enabled || !!nativeBridge;
   window.__WARDROBE_NATIVE_BRIDGE__ = nativeBridge || null;
   document.body.classList.toggle('app-mode', !!window.__WARDROBE_APP_MODE__);
+  window.__WARDROBE_APPLIED__ = !!window.__WARDROBE_INITIAL_APPLIED__;
 
-  // Version recordada entre visitas.
+  // Version recordada entre visitas. En modo app solo se ofrecen versiones iOS con ruta nativa.
   let savedVersion = null;
   try {
     savedVersion = localStorage.getItem('alok-current-version');
   } catch {
     /* almacenamiento no disponible */
   }
-  window.currentAlokVersion = VERSION_KEYS.includes(savedVersion) ? savedVersion : VERSION_KEYS[0];
-  $('version').value = window.currentAlokVersion;
+  const allowedVersions = window.__WARDROBE_APP_MODE__
+    ? VERSION_KEYS.filter((key) => APP_MODE.targets?.[key])
+    : VERSION_KEYS;
+  window.currentAlokVersion = allowedVersions.includes(savedVersion) ? savedVersion : allowedVersions[0];
+  const versionSelect = $('version');
+  if (versionSelect && window.__WARDROBE_APP_MODE__) {
+    [...versionSelect.options].forEach((option) => {
+      if (!allowedVersions.includes(option.value)) option.remove();
+    });
+  }
+  versionSelect.value = window.currentAlokVersion;
 
   // 1. Datos del guardarropa (catalogo, mallas, texturas, previews...).
   const { urls, bytes } = PAYLOADS.wardrobe;
