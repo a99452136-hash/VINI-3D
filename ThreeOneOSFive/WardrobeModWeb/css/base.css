@@ -6,17 +6,17 @@
 :root {
   color-scheme: dark;
 
-  --bg: #0d1014;
-  --surface: #151920;
-  --surface-2: #1c222b;
-  --surface-3: #232a35;
-  --border: #2b3340;
-  --border-strong: #3d4859;
+  --bg: #0a0a0a;
+  --surface: #141414;
+  --surface-2: #1c1c1c;
+  --surface-3: #242424;
+  --border: #2f2f2f;
+  --border-strong: #6a6a6a;
 
-  --text: #eef1f5;
-  --muted: #8b95a3;
-  --accent: #7aa7ff;
-  --accent-contrast: #0c1426;
+  --text: #f0f0f0;
+  --muted: #a0a0a0;
+  --accent: #c0c0c0;
+  --accent-contrast: #111111;
   --success: #8fd18f;
   --danger: #ff8a8a;
 
@@ -43,6 +43,11 @@ body {
   font: 15px/1.5 var(--font);
   overflow-x: hidden;
 }
+
+body.app-mode {
+  background: #0b0b0d;
+}
+
 
 [hidden] {
   display: none !important;

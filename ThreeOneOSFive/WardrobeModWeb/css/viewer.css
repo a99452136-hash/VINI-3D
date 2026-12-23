@@ -6,7 +6,11 @@
   position: relative;
   height: 600px;
   overflow: hidden;
-  background: radial-gradient(ellipse at 50% 45%, #262b36 0%, #191d25 55%, #151920 100%);
+  background-color: #0a0a0a;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 28px 28px;
   touch-action: none;
 }
 

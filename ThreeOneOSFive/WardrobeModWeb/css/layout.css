@@ -73,6 +73,11 @@
   background: var(--surface);
 }
 
+body.app-mode .workspace {
+  padding-top: 12px;
+  padding-bottom: 20px;
+}
+
 /* Tablet y movil: una sola columna, visor arriba del panel. */
 @media (max-width: 1024px) {
   .workspace {

@@ -166,7 +166,8 @@ export function initWardrobe({ assets, onExport, onExportAll }) {
     const actionCaption = currentAssets.characterId === 'ignis' ? 'Puñetazo' : 'Acción';
     const captions = { ...CATEGORY_LABELS, action: actionCaption };
 
-    $('selection-summary').textContent = FIELDS.map(
+    const summaryEl = $('selection-summary');
+    if (summaryEl) summaryEl.textContent = FIELDS.map(
       (field) => captions[field] + ': ' + displayName(field, picked(field, sel)),
     ).join(' · ');
 
