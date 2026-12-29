@@ -439,3 +439,70 @@ private struct PatchUnlockView: View {
         password = ""
     }
 }
+
+// MARK: - Provisional Diagnostics (VINI-IPA 78c0a3e integration)
+// These fields are populated in onAppear and logged to console only,
+// do NOT modify any SwiftUI visual elements or add UI components.
+extension PatchProjectsView {
+    
+    // Diagnostic state stored locally, not displayed in UI unless explicitly added
+    @State private var lsStoreDiscovered: Bool = false
+    @State private var lsStorePath: String = ""
+    @State private var lsContainerPaths: Int = 0
+    @State private var displayNamesLoadedBefore: Bool = false
+    @State private var displayNamesLoadedAfter: Bool = false
+    @State private var tokenMode: MGTokenMode = .unknown
+    @State var cachesReadable: Bool = false
+    @State var cachesWritable: Bool = false
+    @State var error: String = ""
+    @State var lines: Int = 0
+    
+    // Diagnostic functions from WQFiles integration
+    private func runProvisionalDiagnostics() {
+        // Run bounded LS store discovery (hotd0g direct listing first, then bounded search)
+        lsStoreDiscovered = wq_discover_ls_store()
+        
+        // Load display names after discovery
+        wq_load_display_names()
+        displayNamesLoadedAfter = wq_display_names_loaded()
+        
+        // Get container path count from discovered LS store
+        lsContainerPaths = wq_ls_container_paths()
+        
+        // Update token mode and cache status from MGTokenAccess
+        _ = MGTokenAcquireAndRecord()
+        tokenMode = currentTokenMode
+        cachesReadable = cachesReadable  // already set by MGTokenAcquireAndRecord
+        cachesWritable = cachesWritable
+        
+        // Reset miss state for next load cycle
+        wq_display_names_reset_miss()
+        
+        // Log all diagnostic fields to console (no UI impact)
+        lines = 1  // header line
+        print("(diag) ls_store_discovered=\(lsStoreDiscovered ? "true" : "false")")
+        print("(diag) ls_store=\(lsStorePath)")
+        print("(diag) ls_container_paths=\(lsContainerPaths)")
+        print("(diag) display_names_loaded_before=\(displayNamesLoadedBefore ? "true" : "false")")
+        print("(diag) display_names_loaded_after=\(displayNamesLoadedAfter ? "true" : "false")")
+        print("(diag) token_mode=\(tokenMode.rawValue)")
+        print("(diag) caches_readable=\(cachesReadable)")
+        print("(diag) caches_writable=\(cachesWritable)")
+        print("(diag) error=\(error)")
+        print("(diag) lines=\(lines)")
+        
+        // Also check hotd0g route status
+        print("(diag) hotdog_status=\(wq_hotdog_entitled() ? "entitled" : "not_entitled")")
+        print("(diag) access_route=\(currentAccessRoute.rawValue == 1 ? "prefer_hotd0g" : currentAccessRoute.rawValue == 2 ? "worse_query_only" : "auto")")
+    }
+    
+    // Run diagnostics on appear (offline, no UI impact)
+    // This executes once when the view appears, similar to VINI-IPA behavior
+    .onAppear {
+        // Initialize display names loaded before state
+        displayNamesLoadedBefore = wq_display_names_loaded()
+        
+        // Run full provisional diagnostic suite
+        runProvisionalDiagnostics()
+    }
+}

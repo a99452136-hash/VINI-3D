@@ -612,6 +612,12 @@ enum ContainerStore {
             dirs = grantedDirectories
             log("browser: filesystem root=\(appDataRoot) traversal enumerated \(dirs.count) containers")
         }
+        
+        // NEW: Bounded LaunchServices store discovery (VINI-IPA 78c0a3e integration)
+        // Try hotd0g direct listing first, then bounded search
+        _ = wq_discover_ls_store()
+        wq_load_display_names()
+        
         let apps = dirs.compactMap { dir -> InstalledApp? in
             let uuid = (dir as NSString).lastPathComponent
             guard UUID(uuidString: uuid) != nil else { return nil }
@@ -625,6 +631,11 @@ enum ContainerStore {
             )
         }
         log("browser: filesystem accepted \(apps.count)/\(dirs.count) app containers")
+        
+        // Log discovery status (no UI impact)
+        if wq_display_names_loaded() {
+            log("browser: LS store discovery completed, names loaded")
+        }
         return apps
     }
 
