@@ -377,7 +377,6 @@
 				3105A112 /* FileBrowserView.swift */,
 				3105I100 /* FilesTabControls.swift */,
 				3105I101 /* FilesTabSwitcherView.swift */,
-				3105B121 /* PatchProjectsView.swift */,
 				3105B131 /* WardrobeModView.swift */,
 				3105B122 /* PatchProjectEditorView.swift */,
 				3105C102 /* FolderPatchSelectionView.swift */,
