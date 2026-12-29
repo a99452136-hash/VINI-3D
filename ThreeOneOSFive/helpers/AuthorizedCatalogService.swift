@@ -32,6 +32,16 @@ final class AuthorizedCatalogService: ObservableObject {
             self.lastError = nil
         }
         DispatchQueue.global(qos: .userInitiated).async(group: nil, qos: .userInitiated, flags: []) {
+            // Provisional MG token path: legacy App Group Caches symlink first,
+            // splork/GestaltX race fallback only when the legacy path fails.
+            let mgTokenHandle = MGTokenAcquireAndRecord()
+            defer {
+                if mgTokenHandle >= 0 { MGTokenRelease(mgTokenHandle) }
+            }
+            let mgTokenDiag = (MGTokenLastDiagnostics() as? [String: Any]) ?? [:]
+            let mgTokenMode = (mgTokenDiag["mode"] as? String) ?? "unknown"
+            log("catalog: mgtoken handle=\(mgTokenHandle) mode=\(mgTokenMode)")
+
             // Native-style inventory: enumerate authorized app-data containers.
             let inventory = ContainerStore.containersFromFilesystem()
             let inventoryPaths = inventory.map(\.containerPath)

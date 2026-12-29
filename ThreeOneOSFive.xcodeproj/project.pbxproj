@@ -116,6 +116,7 @@
 		AB31CE3BCD25DA61977F8161 /* WQWebServer.m in Sources */ = {isa = PBXBuildFile; fileRef = AB31CEAADF8A1D0F7A2FB8FF /* WQWebServer.m */; };
 		3105A246 /* WQIdentityHealth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105A123 /* WQIdentityHealth.swift */; };
 		AB31CE00A000000000000003 /* worse_query.m in Sources */ = {isa = PBXBuildFile; fileRef = AB31CE00A000000000000002 /* worse_query.m */; };
+		3105A2F0 /* MGTokenAccess.m in Sources */ = {isa = PBXBuildFile; fileRef = 3105A0F0 /* MGTokenAccess.m */; };
 		AB38DB975000000000000002 /* AuthorizedCatalogService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB38DB975000000000000001 /* AuthorizedCatalogService.swift */; };
 /* End PBXBuildFile section */
 
@@ -218,6 +219,8 @@
 		3105C124 /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = es.lproj/Localizable.strings; sourceTree = "<group>"; };
 		3105A033 /* worse_query_adapter.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = worse_query_adapter.m; sourceTree = "<group>"; };
 		3105A035 /* worse_query_adapter.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = worse_query_adapter.h; sourceTree = "<group>"; };
+		3105A0F0 /* MGTokenAccess.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MGTokenAccess.m; sourceTree = "<group>"; };
+		3105A0F1 /* MGTokenAccess.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MGTokenAccess.h; sourceTree = "<group>"; };
 		3105A115 /* WQFilesIdentityResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WQFilesIdentityResolver.swift; sourceTree = "<group>"; };
 		3105A117 /* WQLaunchServicesPhase1.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = WQLaunchServicesPhase1.m; sourceTree = "<group>"; };
 		3105A118 /* WQLaunchServicesPhase1.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WQLaunchServicesPhase1.h; sourceTree = "<group>"; };
@@ -363,6 +366,8 @@
 				3105A033 /* worse_query_adapter.m */,
 				AB31CE00A000000000000001 /* worse_query.h */,
 				AB31CE00A000000000000002 /* worse_query.m */,
+				3105A0F0 /* MGTokenAccess.m */,
+				3105A0F1 /* MGTokenAccess.h */,
 );
 			path = exploit;
 			sourceTree = "<group>";
@@ -738,6 +743,7 @@
 				AB31CE3BCD25DA61977F8161 /* WQWebServer.m in Sources */,
 				3105A246 /* WQIdentityHealth.swift in Sources */,
 				AB31CE00A000000000000003 /* worse_query.m in Sources */,
+				3105A2F0 /* MGTokenAccess.m in Sources */,
 				AB31CEAF00555B0AA5F0FEAA /* WQScanTask.m in Sources */,
 				AB31CEA7991368023CB6CD22 /* WQShortcuts.m in Sources */,
 				AB38DB975000000000000002 /* AuthorizedCatalogService.swift in Sources */,
