@@ -59,20 +59,11 @@ struct CompatShareLink<Label: View>: View {
     }
 
     var body: some View {
-        if #available(iOS 16.0, *) {
-            if let url = items.first as? URL {
-                ShareLink(item: url, label: label)
-            } else if let text = items.first as? String {
-                ShareLink(item: text, label: label)
-            } else {
-                Button(action: { isPresented = true }, label: label)
+        // Avoid SwiftUI ShareLink/CoreTransferable hard dependency on iOS 15.
+        Button(action: { isPresented = true }, label: label)
+            .sheet(isPresented: $isPresented) {
+                ActivityViewController(activityItems: items)
             }
-        } else {
-            Button(action: { isPresented = true }, label: label)
-                .sheet(isPresented: $isPresented) {
-                    ActivityViewController(activityItems: items)
-                }
-        }
     }
 }
 
