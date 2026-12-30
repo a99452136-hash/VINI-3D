@@ -7,7 +7,7 @@ struct SettingsView: View {
     @AppStorage(AppLanguage.storageKey) private var languageCode = AppLanguage.english.rawValue
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             Form {
                 Section {
                     HStack(spacing: 14) {
@@ -34,8 +34,8 @@ struct SettingsView: View {
                 }
 
                 Section(language.text("common.device")) {
-                    LabeledContent(language.text("dashboard.hardware_model"), value: AppInfo.displayMachineName)
-                    LabeledContent(language.text("settings.ios_version"), value: "\(AppInfo.osVersion) (\(AppInfo.osBuild))")
+                    CompatLabeledContent(language.text("dashboard.hardware_model"), value: AppInfo.displayMachineName)
+                    CompatLabeledContent(language.text("settings.ios_version"), value: "\(AppInfo.osVersion) (\(AppInfo.osBuild))")
                 }
 
                 Section {
@@ -45,9 +45,9 @@ struct SettingsView: View {
                         Text(language.text(appState.isSupported ? "settings.supported" : "settings.unsupported"))
                         .foregroundStyle(appState.isSupported ? Color.green : Color.red)
                     }
-                    LabeledContent("iOS 17", value: ExploitSupportPolicy.verifiedIOS17Range)
-                    LabeledContent("iOS 18", value: ExploitSupportPolicy.verifiedIOS18Range)
-                    LabeledContent("iOS 26", value: ExploitSupportPolicy.verifiedIOS26Range)
+                    CompatLabeledContent("iOS 17", value: ExploitSupportPolicy.verifiedIOS17Range)
+                    CompatLabeledContent("iOS 18", value: ExploitSupportPolicy.verifiedIOS18Range)
+                    CompatLabeledContent("iOS 26", value: ExploitSupportPolicy.verifiedIOS26Range)
                     VStack(alignment: .leading, spacing: 8) {
                         Text("iOS 27.0")
                             .font(.body)
@@ -111,7 +111,7 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(language.text("common.done")) { dismiss() }
-                        .fontWeight(.semibold)
+                         .compatFontWeight(.semibold)
                 }
             }
         }

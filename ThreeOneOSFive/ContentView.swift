@@ -74,7 +74,7 @@ struct ContentView: View {
                         }
                     } label: {
                         Label(section == .wardrobeMod ? "Texturas" : language.text(section.titleKey), systemImage: section.systemImage)
-                            .fontWeight(section.rawValue == tabNavigation.selectedTab ? .semibold : .regular)
+                             .compatFontWeight(section.rawValue == tabNavigation.selectedTab ? .semibold : .regular)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
@@ -196,7 +196,7 @@ private struct DashboardView: View {
     @State private var showAccessDiagnostics = false
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             List {
                 deviceSection
                 Section("Archivos / acceso — Token MG (provisional)") {
@@ -231,11 +231,11 @@ private struct DashboardView: View {
 
     private var deviceSection: some View {
         Section {
-            LabeledContent(language.text("dashboard.hardware_model")) {
+            CompatLabeledContent(language.text("dashboard.hardware_model")) {
                 Text(AppInfo.displayMachineName)
                     .font(.body.monospaced())
             }
-            LabeledContent(language.text("settings.ios_version")) {
+            CompatLabeledContent(language.text("settings.ios_version")) {
                 Text("\(AppInfo.osVersion) (\(AppInfo.osBuild))")
                     .font(.body.monospaced())
             }

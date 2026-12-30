@@ -10,7 +10,7 @@ struct ConfigView: View {
     private var language: AppLanguage { AppLanguage(rawValue: languageCode) ?? .english }
     
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             List {
                 // Status Section
                 Section {

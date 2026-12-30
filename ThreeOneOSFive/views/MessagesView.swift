@@ -10,7 +10,7 @@ struct MessagesView: View {
     private var language: AppLanguage { AppLanguage(rawValue: languageCode) ?? .english }
     
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             Group {
                 if messageService.isLoading && messageService.messages.isEmpty {
                     ProgressView(language.text("messages.loading"))

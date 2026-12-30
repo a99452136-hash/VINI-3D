@@ -418,7 +418,7 @@ struct FileBrowserView: View {
         } label: {
             Label(language.text("browser.move"), systemImage: "folder")
         }
-        ShareLink(item: URL(fileURLWithPath: entry.path)) {
+        CompatShareLink(item: URL(fileURLWithPath: entry.path)) {
             Label(language.text("browser.share"), systemImage: "square.and.arrow.up")
         }
         Divider()
@@ -1650,7 +1650,7 @@ struct FileQuickLookView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 if let previewURL {
-                    ShareLink(item: previewURL) {
+                    CompatShareLink(item: previewURL) {
                         Image(systemName: "square.and.arrow.up")
                     }
                 }

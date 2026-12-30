@@ -9,7 +9,7 @@ struct RemotePatchesView: View {
     @StateObject private var patchManager = PatchManager.shared
     
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             Group {
                 if patchManager.isSyncing && patchManager.availablePatches.isEmpty {
                     ProgressView("Loading patches...")
@@ -38,7 +38,7 @@ struct RemotePatchesView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
+        .compatScrollContentBackgroundHidden()
         .background(AppTheme.pageBackground)
     }
     

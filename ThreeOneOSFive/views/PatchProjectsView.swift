@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import Darwin
@@ -67,7 +67,7 @@ struct PatchProjectsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             VStack(spacing: 0) {
                 AppSearchField(
                     text: $searchText,
@@ -94,7 +94,7 @@ struct PatchProjectsView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .scrollContentBackground(.hidden)
+                .compatScrollContentBackgroundHidden()
                 .background(AppTheme.pageBackground)
 
                 bottomActionBar
@@ -406,7 +406,7 @@ private struct PatchUnlockView: View {
     @State private var password = ""
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             Form {
                 SecureField(language.text("patch.password"), text: $password)
                     .textContentType(.password)
@@ -449,7 +449,7 @@ struct AccessDiagnosticsSheet: View {
     @State private var isRunning = false
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             List {
                 Section {
                     Text("Seccion provisional. Muestra si se obtuvo el token concreto de acceso durante el descubrimiento. No cambia el parcheo, la autenticacion ni los permisos de la app.")

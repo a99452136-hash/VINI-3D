@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 import WebKit
 import UIKit
 import Network
@@ -28,7 +28,7 @@ struct WardrobeModView: View {
     @StateObject private var model = WardrobeModWebModel()
 
     var body: some View {
-        NavigationStack {
+        CompatNavigationStack {
             WardrobeModWebView(model: model)
                 .ignoresSafeArea(.container, edges: .bottom)
                 .navigationTitle("TEXTURAS")
