@@ -80,11 +80,12 @@ final class PatchSyncManager: ObservableObject {
         guard let token = KeychainManager.shared.loadAuthToken() else { return nil }
         guard let url = URL(string: "\(workerURL)/api/app/telemetry") else { return nil }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.timeoutInterval = 15
+        let mreq = NSMutableURLRequest(url: url)
+        mreq.httpMethod = "POST"
+        mreq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        mreq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        mreq.timeoutInterval = 15
+        var request = mreq as URLRequest
 
         let body: [String: String] = [
             "action": "journal_restore",

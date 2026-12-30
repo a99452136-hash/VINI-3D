@@ -56,14 +56,15 @@ final class MessageService: ObservableObject {
     /// POST /api/app/messages/:id/ack — marcar mensaje como leído
     func acknowledgeMessage(_ messageId: String) async {
         let url = URL(string: "\(workerURL)/api/app/messages/\(messageId)/ack")!
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 10
-        
+        let mreq = NSMutableURLRequest(url: url)
+        mreq.httpMethod = "POST"
+        mreq.timeoutInterval = 10
+
         if let token = KeychainManager.shared.loadAuthToken() {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            mreq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        
+        let request = mreq as URLRequest
+
         do {
             let (_, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse {

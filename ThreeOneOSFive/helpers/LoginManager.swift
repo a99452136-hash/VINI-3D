@@ -35,24 +35,24 @@ final class LoginManager {
             return
         }
         
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 30
-        
+        let mreq = NSMutableURLRequest(url: url)
+        mreq.httpMethod = "POST"
+        mreq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        mreq.timeoutInterval = 30
+
         let body: [String: String] = [
             "licenseKey": licenseKey,
             "hwid": hwid
         ]
-        
+
         do {
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            mreq.httpBody = try JSONSerialization.data(withJSONObject: body)
         } catch {
             completion(false, "Request error", nil)
             return
         }
-        
-        URLSession.shared.dataTask(with: request) { data, response, error in
+
+        URLSession.shared.dataTask(with: mreq as URLRequest) { data, response, error in
             if let error = error {
                 completion(false, "Connection error: \(error.localizedDescription)", nil)
                 return
@@ -109,24 +109,24 @@ final class LoginManager {
             return
         }
         
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 10
-        
+        let mreq = NSMutableURLRequest(url: url)
+        mreq.httpMethod = "POST"
+        mreq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        mreq.timeoutInterval = 10
+
         let body: [String: String] = [
             "licenseKey": licenseKey,
             "hwid": hwid
         ]
-        
+
         do {
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            mreq.httpBody = try JSONSerialization.data(withJSONObject: body)
         } catch {
             completion(false)
             return
         }
-        
-        URLSession.shared.dataTask(with: request) { data, response, error in
+
+        URLSession.shared.dataTask(with: mreq as URLRequest) { data, response, error in
             guard let data = data, error == nil else {
                 DispatchQueue.main.async { completion(false) }
                 return

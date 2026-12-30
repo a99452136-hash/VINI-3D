@@ -58,20 +58,21 @@ final class RemoteConfigService: ObservableObject {
     /// POST /api/app/telemetry — enviar telemetría al servidor
     func sendTelemetry(action: String, metadata: [String: String] = [:]) async {
         let url = URL(string: "\(workerURL)/api/app/telemetry")!
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 10
-        
+        let mreq = NSMutableURLRequest(url: url)
+        mreq.httpMethod = "POST"
+        mreq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        mreq.timeoutInterval = 10
+
         if let token = KeychainManager.shared.loadAuthToken() {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            mreq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        
+
         var body: [String: String] = ["action": action]
         body.merge(metadata) { _, new in new }
-        
-        request.httpBody = try? JSONEncoder().encode(body)
-        
+
+        mreq.httpBody = try? JSONEncoder().encode(body)
+        let request = mreq as URLRequest
+
         do {
             let (_, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse {
