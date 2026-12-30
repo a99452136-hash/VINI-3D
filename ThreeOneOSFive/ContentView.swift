@@ -193,11 +193,19 @@ private struct DashboardView: View {
     @EnvironmentObject private var appState: AppState
     @State private var showSettings = false
     @State private var showLogs = false
+    @State private var showAccessDiagnostics = false
 
     var body: some View {
         NavigationStack {
             List {
                 deviceSection
+                Section("Archivos / acceso — Token MG (provisional)") {
+                    Button {
+                        showAccessDiagnostics = true
+                    } label: {
+                        Label("Abrir diagnóstico de acceso", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                }
             }
             .navigationBarTitleDisplayMode(.inline)
             .tint(AppTheme.accent)
@@ -217,6 +225,7 @@ private struct DashboardView: View {
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
             .sheet(isPresented: $showLogs) { LogView() }
+            .sheet(isPresented: $showAccessDiagnostics) { AccessDiagnosticsSheet() }
         }
     }
 

@@ -1,6 +1,7 @@
 ﻿import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import Darwin
 
 private enum PatchPackagePickerPolicy {
     static let packageType = UTType(filenameExtension: "3105") ?? .data
@@ -437,5 +438,209 @@ private struct PatchUnlockView: View {
     private func unlock() {
         store.unlock(password: password)
         password = ""
+    }
+}
+
+struct AccessDiagnosticsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: PatchProjectStore
+    @State private var tokenRows: [String] = []
+    @State private var rows: [String] = []
+    @State private var isRunning = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("Seccion provisional. Muestra si se obtuvo el token concreto de acceso durante el descubrimiento. No cambia el parcheo, la autenticacion ni los permisos de la app.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if tokenRows.isEmpty {
+                        Text("Pulsa \"Probar descubrimiento\" para ejecutar la comprobacion actual.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(Array(tokenRows.enumerated()), id: \.offset) { _, row in
+                            Text(row)
+                                .font(.system(.footnote, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                    }
+                } header: {
+                    Text("Archivos / acceso - Token MG (provisional)")
+                }
+
+                Section("Estado WQ / descubrimiento (provisional)") {
+                    if rows.isEmpty {
+                        Text("Pulsa \"Probar descubrimiento\" para ver el estado actual.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                            Text(row)
+                                .font(.system(.footnote, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Diagnostico acceso (provisional)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cerrar") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isRunning ? "Probando..." : "Probar descubrimiento") {
+                        runProbe()
+                    }
+                    .disabled(isRunning)
+                }
+            }
+        }
+    }
+
+    private func runProbe() {
+        isRunning = true
+        Task.detached(priority: .userInitiated) {
+            var out: [String] = []
+            let route = Int(wq_access_route().rawValue)
+            let hotdog = (wq_hotdog_status() as String?) ?? "nil"
+            let namesBefore = wq_display_names_loaded()
+            wq_display_names_reset_miss()
+            let lsStoreFound = wq_discover_ls_store()
+            wq_load_display_names()
+            let namesAfter = wq_display_names_loaded()
+            let lsStore = UserDefaults.standard.string(forKey: "WQLaunchServicesStore") ?? "nil"
+            let lsContainers = wq_ls_container_paths(nil)?.count ?? 0
+            out.append("route=\(route)")
+            out.append("hotdog_status=\(hotdog)")
+            out.append("ls_store_discovered=\(lsStoreFound ? "true" : "false")")
+            out.append("ls_store=\(lsStore)")
+            out.append("ls_container_paths=\(lsContainers)")
+            out.append("display_names_loaded_before=\(namesBefore ? "true" : "false")")
+            out.append("display_names_loaded_after=\(namesAfter ? "true" : "false")")
+
+            let probeTokenHandle = MGTokenAcquireAndRecord()
+            let tokenDiagRaw = (MGTokenLastDiagnostics() as? [String: Any]) ?? [:]
+            if probeTokenHandle >= 0 { MGTokenRelease(probeTokenHandle) }
+            let probeError: String = probeTokenHandle < 0 ? MGTokenDescriptionForError(probeTokenHandle) : ""
+            let tokenOut = AccessDiagnosticsSheet.formatTokenDiagnostics(
+                tokenDiagRaw,
+                probeHandle: probeTokenHandle,
+                probeError: probeError
+            )
+
+            let bundleIDs = await MainActor.run {
+                Array(Set(store.items.compactMap { $0.project?.allBundleIdentifiers }.flatMap { $0 })).sorted()
+            }
+            if bundleIDs.isEmpty {
+                out.append("bundles=(sin proyectos cargados)")
+            }
+            for bundleID in bundleIDs {
+                let path = AuthorizedCatalogService.shared.resolveContainerPath(bundleID: bundleID) ?? "nil"
+                out.append("bundle=\(bundleID)")
+                out.append("  resolved=\(path)")
+                if path != "nil" {
+                    var st = stat()
+                    let ok = wq_stat(path, &st)
+                    let err = errno
+                    out.append("  wq_stat=\(ok ? "ok" : "fail") errno=\(err)")
+                    if ok {
+                        let isDir = (st.st_mode & S_IFMT) == S_IFDIR
+                        out.append("  isDir=\(isDir ? "true" : "false")")
+                    }
+                    let grant = wq_grant(path)
+                    out.append("  wq_grant=\(grant ? "ok" : "fail")")
+                }
+            }
+            await MainActor.run {
+                tokenRows = tokenOut
+                rows = out
+                isRunning = false
+            }
+        }
+    }
+
+    private nonisolated static func formatTokenDiagnostics(
+        _ diag: [String: Any],
+        probeHandle: Int64,
+        probeError: String
+    ) -> [String] {
+        func text(_ key: String) -> String {
+            guard let value = diag[key] else { return "-" }
+            if let array = value as? [Any] {
+                return array.isEmpty ? "-" : array.map { "\($0)" }.joined(separator: ",")
+            }
+            if let string = value as? String {
+                return string.isEmpty ? "-" : string
+            }
+            if let number = value as? NSNumber {
+                return number.stringValue
+            }
+            return "\(value)"
+        }
+        func flag(_ key: String) -> String {
+            guard let value = diag[key] else { return "-" }
+            if let number = value as? NSNumber { return number.boolValue ? "true" : "false" }
+            if let boolean = value as? Bool { return boolean ? "true" : "false" }
+            return "\(value)"
+        }
+        func flagsHex() -> String {
+            guard let number = diag["legacyFlags"] as? NSNumber else { return "-" }
+            return String(format: "0x%llx", number.uint64Value)
+        }
+
+        let handle = (diag["handle"] as? NSNumber)?.int64Value ?? probeHandle
+        let achieved = handle >= 0
+        let legacyWin = (diag["legacyWin"] as? NSNumber)?.boolValue ?? false
+        let raceWin = (diag["raceWin"] as? NSNumber)?.boolValue ?? false
+
+        var lines: [String] = []
+        lines.append("token_access=\(achieved ? "OK" : "NO")")
+        lines.append("token_handle=\(handle)")
+        lines.append("token_mode=\(text("mode"))")
+        lines.append("os=\(text("os"))")
+        lines.append("legacy_win=\(legacyWin ? "true" : "false")")
+        lines.append("legacy_group=\(text("legacyGroup"))")
+        lines.append("legacy_flags=\(flagsHex())")
+        lines.append("legacy_tail=\(text("legacyTokenTail"))")
+        lines.append("race_attempted=\(flag("raceAttempted"))")
+        lines.append("race_win=\(raceWin ? "true" : "false")")
+        lines.append("race_group=\(text("raceGroup"))")
+        lines.append("race_attempts=\(text("raceAttempts"))")
+        lines.append("race_delay_us=\(text("raceDelay"))")
+        lines.append("parent_handle=\(text("parentHandle"))")
+        lines.append("parent_route=\(text("parentRoute"))")
+        lines.append("parent_class=\(text("parentTokenClass"))")
+        lines.append("parent_error=\(text("parentError"))")
+        lines.append("parent_status=\(text("parentStatus"))")
+        lines.append("can_race=\(flag("canRace"))")
+        lines.append("parent_write=\(text("parentWrite"))")
+        lines.append("token_path=\(text("tokenPath"))")
+        lines.append("token_tail=\(text("tokenTail"))")
+        lines.append("caches_writable=\(flag("cachesWritable"))")
+        lines.append("caches_readable=\(flag("cachesReadable"))")
+        lines.append("caches_read_error=\(text("cachesReadError"))")
+        lines.append("groups=\(text("groups"))")
+        lines.append("safe_groups=\(text("safeGroups"))")
+        lines.append("protected_groups=\(text("protectedGroups"))")
+        lines.append("legacy_groups=\(text("legacyGroups"))")
+        lines.append("error=\(text("error"))")
+        lines.append("error_code=\(text("errorCode"))")
+        if !probeError.isEmpty {
+            lines.append("probe_error=\(probeError)")
+        }
+        lines.append("parent_released=\(flag("parentReleased"))")
+        if let all = diag["lines"] as? [Any], !all.isEmpty {
+            lines.append("lines=\(all.count)")
+            for (index, entry) in all.enumerated() {
+                lines.append("  [\(index)] \(entry)")
+            }
+        } else if let tail = diag["linesTail"] as? [Any], !tail.isEmpty {
+            lines.append("lines_tail=\(tail.count)")
+            for (index, entry) in tail.enumerated() {
+                lines.append("  [\(index)] \(entry)")
+            }
+        }
+        return lines
     }
 }

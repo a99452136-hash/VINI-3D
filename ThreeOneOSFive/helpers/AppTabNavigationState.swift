@@ -37,7 +37,7 @@ struct FeatureVisibility: Equatable {
         case .config:
             return configEnabled
         case .files:
-            return true
+            return false
         case .home, .patches, .wardrobeMod:
             return true
         }
