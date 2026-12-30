@@ -83,43 +83,40 @@ enum ContainerStore {
         let detail = lookupError.map(String.init) ?? "unavailable"
         log("patch: MHA-C2 could not resolve \(bundleID), detail=\(detail)")
 
-        if #available(iOS 26.0, *) {
-            // A cold start can inherit the "database not found" state an
-            // earlier launch left in memory/defaults, and then the WQFiles
-            // lookup below returns nothing until Files is pulled to refresh.
-            // Retry discovery the same way that refresh does, so a patch can
-            // resolve its targets right after the app is opened again.
-            if !wq_display_names_loaded() {
-                wq_enumerate_invalidate()
-                wq_display_names_reset_miss()
-                _ = wq_discover_ls_store()
+        // WQFiles LS mapping (works on iOS 15+; on iOS 15-18 hotd0g is the
+        // active route, on 26+ worse_query/hotd0g depending on patch level).
+        // A cold start can inherit the "database not found" state an earlier
+        // launch left in memory/defaults, so retry discovery before lookup.
+        if !wq_display_names_loaded() {
+            wq_enumerate_invalidate()
+            wq_display_names_reset_miss()
+            _ = wq_discover_ls_store()
+        }
+        wq_load_display_names()
+        var matches: [String] = []
+        for path in wq_ls_container_paths(nil) ?? [] {
+            guard isApplicationContainerPath(path) else { continue }
+            let canonical = ContainerDiscoveryMerger.canonicalPath(path)
+            guard wq_bundle_id_for_container(canonical) == bundleID else { continue }
+            switch validatedContainerPath(canonical, bundleID: bundleID, source: "wqfiles") {
+            case .valid(let current):
+                matches.append(current)
+                log("[3105][IDENTITY] bundle=\(bundleID) source=wqfiles candidate=\(current) path_status=existing")
+            case .stale(let current):
+                log("[3105][IDENTITY] bundle=\(bundleID) source=wqfiles candidate=\(current) stale_candidate=true refresh=required")
+            case .inaccessible(let current, let error):
+                log("[3105][IDENTITY] bundle=\(bundleID) source=wqfiles candidate=\(current) path_status=access_denied errno=\(error)")
+            case .invalid:
+                continue
             }
-            wq_load_display_names()
-            var matches: [String] = []
-            for path in wq_ls_container_paths(nil) ?? [] {
-                guard isApplicationContainerPath(path) else { continue }
-                let canonical = ContainerDiscoveryMerger.canonicalPath(path)
-                guard wq_bundle_id_for_container(canonical) == bundleID else { continue }
-                switch validatedContainerPath(canonical, bundleID: bundleID, source: "wqfiles") {
-                case .valid(let current):
-                    matches.append(current)
-                    log("[3105][IDENTITY] bundle=\(bundleID) source=wqfiles candidate=\(current) path_status=existing")
-                case .stale(let current):
-                    log("[3105][IDENTITY] bundle=\(bundleID) source=wqfiles candidate=\(current) stale_candidate=true refresh=required")
-                case .inaccessible(let current, let error):
-                    log("[3105][IDENTITY] bundle=\(bundleID) source=wqfiles candidate=\(current) path_status=access_denied errno=\(error)")
-                case .invalid:
-                    continue
-                }
-            }
-            let uniqueMatches = Array(Set(matches))
-            if uniqueMatches.count == 1, let current = uniqueMatches.first {
-                log("[3105][IDENTITY] bundle=\(bundleID) source=wqfiles selected=\(current) identity_verified=true refresh=completed")
-                return current
-            }
-            if uniqueMatches.count > 1 {
-                log("[3105][IDENTITY] bundle=\(bundleID) source=wqfiles status=ambiguous candidates=\(uniqueMatches.count) selected=none")
-            }
+        }
+        let uniqueMatches = Array(Set(matches))
+        if uniqueMatches.count == 1, let current = uniqueMatches.first {
+            log("[3105][IDENTITY] bundle=\(bundleID) source=wqfiles selected=\(current) identity_verified=true refresh=completed")
+            return current
+        }
+        if uniqueMatches.count > 1 {
+            log("[3105][IDENTITY] bundle=\(bundleID) source=wqfiles status=ambiguous candidates=\(uniqueMatches.count) selected=none")
         }
 
         // Fallback for iOS builds where MCM refuses to hand out sandbox

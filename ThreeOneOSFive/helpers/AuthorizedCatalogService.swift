@@ -19,11 +19,12 @@ final class AuthorizedCatalogService: ObservableObject {
         let requestToken = UUID()
         reloadToken = requestToken
         hasLoadedOnce = true
-        if #available(iOS 26.0, *) {
-            wq_enumerate_invalidate()
-            wq_display_names_reset_miss()
-            wq_load_display_names()
-        }
+        // iOS 15+: hotd0g is the route on 15-18 / patched 27.3+; worse_query on 26+.
+        // Run discovery/reset/load unconditionally so LS mapping is available on all supported versions.
+        wq_enumerate_invalidate()
+        wq_display_names_reset_miss()
+        _ = wq_discover_ls_store()
+        wq_load_display_names()
         WQFilesIdentityResolver.logExperimentalAppGroupStatus()
         log("catalog: reload start reason=\(reason) token=\(requestToken.uuidString) enabled=\(WQFilesIdentityResolver.isEnabled)")
         DispatchQueue.main.async {
