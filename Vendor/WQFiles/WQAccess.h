@@ -350,6 +350,13 @@ WQMeasureResult wq_measure_tree_resumable(NSString *dir, NSString *scope, NSStri
     WQScanCancellation *_Nullable cancellation, unsigned long long *_Nullable bytes,
     void (^performIO)(void (^work)(void)));
 
+// VINI integration: look for the LaunchServices store when the shared
+// container scan never runs (for example hotd0g's direct listing with
+// Prefer hotd0g). Tries a direct listing of the InternalDaemon containers
+// first, then the bounded id search, validates the store through the
+// container provider and remembers it. Blocking: call off the main thread.
+BOOL wq_discover_ls_store(void);
+
 // Cooperative suspension at scan boundaries; never waits on the mutation queue.
 void wq_scan_set_paused(BOOL paused);
 BOOL wq_scan_wait(WQScanCancellation *_Nullable cancellation);

@@ -92,6 +92,7 @@ enum ContainerStore {
             if !wq_display_names_loaded() {
                 wq_enumerate_invalidate()
                 wq_display_names_reset_miss()
+                _ = wq_discover_ls_store()
             }
             wq_load_display_names()
             var matches: [String] = []

@@ -93,6 +93,7 @@ enum DevicePatchService {
             // Cold-start/warmup race: refresh WQ identity once and retry.
             wq_enumerate_invalidate()
             wq_display_names_reset_miss()
+            _ = wq_discover_ls_store()
             wq_load_display_names()
             guard let retryURL = resolvedRootURL(bundleID: bundleID) else {
                 throw PatchPackageError.targetAppUnavailable(bundleID)

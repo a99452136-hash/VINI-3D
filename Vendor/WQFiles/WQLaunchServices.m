@@ -1485,6 +1485,9 @@ void wq_display_names_reset_miss(void)
 {
     @synchronized (wq_ls_lock()) {
         [NSUserDefaults.standardUserDefaults removeObjectForKey:kWQLSMissKey];
+        // Also let the explicit bounded store lookup (wq_discover_ls_store)
+        // run again after a user refresh or first appearance.
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"WQLaunchServicesDiscoveryMissedAt"];
         gLSNextRetryAt = 0;
         gLSFailureCount = 0;
     }

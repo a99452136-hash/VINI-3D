@@ -1884,9 +1884,13 @@ static void WQAppScanWatch(WQScanCancellation *cancellation, NSUInteger lastSeri
         if (!cancellation.isCancelled && !wq_display_names_loaded()) {
             WQAppScanStep(@"reading app names");
             CFAbsoluteTime namesStarted = CFAbsoluteTimeGetCurrent();
+            // hotd0g's direct listing skips the shared container scan, which
+            // used to be the only caller of the bounded store discovery.
+            BOOL discovered = wq_discover_ls_store();
             wq_load_display_names();
-            wq_log(@"app scan: app names %@ in %.1f s", wq_display_names_loaded() ? @"loaded" : @"not loaded",
-                   CFAbsoluteTimeGetCurrent() - namesStarted);
+            wq_log(@"app scan: app names %@ in %.1f s (store discovery=%@)",
+                   wq_display_names_loaded() ? @"loaded" : @"not loaded",
+                   CFAbsoluteTimeGetCurrent() - namesStarted, discovered ? @"found" : @"miss");
         }
         if (containers) wq_log(@"app scan: %lu containers found in %.1f s; measuring", (unsigned long)containers.count,
                                CFAbsoluteTimeGetCurrent() - scanStarted);

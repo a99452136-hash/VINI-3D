@@ -3484,6 +3484,116 @@ static void wq_discover_ls_store_in_background(fsid_t fsid)
     });
 }
 
+static NSRecursiveLock *wq_ls_discovery_lock(void)
+{
+    static NSRecursiveLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSRecursiveLock new]; });
+    return lock;
+}
+
+static BOOL wq_ls_store_usable(NSString *store)
+{
+    if (!store.length || !gContainerListProvider) return NO;
+    return gContainerListProvider(store).count >= 2;
+}
+
+// Newest store first: lsd can leave an older schema's file next to the
+// current one after an iOS update.
+static NSArray<NSString *> *wq_ls_stores_newest_first(NSArray<NSString *> *candidates)
+{
+    return [candidates sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        struct stat sa = {0}, sb = {0};
+        BOOL oa = wq_stat(a, &sa), ob = wq_stat(b, &sb);
+        if (oa != ob) return oa ? NSOrderedAscending : NSOrderedDescending;
+        if (oa) {
+            if (sa.st_mtimespec.tv_sec != sb.st_mtimespec.tv_sec)
+                return sa.st_mtimespec.tv_sec > sb.st_mtimespec.tv_sec ? NSOrderedAscending : NSOrderedDescending;
+            if (sa.st_mtimespec.tv_nsec != sb.st_mtimespec.tv_nsec)
+                return sa.st_mtimespec.tv_nsec > sb.st_mtimespec.tv_nsec ? NSOrderedAscending : NSOrderedDescending;
+            if (sa.st_size != sb.st_size)
+                return sa.st_size > sb.st_size ? NSOrderedAscending : NSOrderedDescending;
+        }
+        return [a compare:b];
+    }];
+}
+
+// VINI integration: the App scan and identity refresh need the LaunchServices
+// store even when the shared container scan is skipped (hotd0g lists the app
+// containers directly under Prefer hotd0g). Uses only the same bounded lookup
+// helpers: direct daemon-folder listing first, then the 20 s id search.
+// Nothing here changes grants, tokens or the store itself; it only publishes
+// and remembers an existing readable store through the container provider.
+BOOL wq_discover_ls_store(void)
+{
+    if (!gContainerListProvider) return NO;
+    if (gContainerListProvider(nil).count >= 2) return YES;
+    NSDate *missed = [NSUserDefaults.standardUserDefaults objectForKey:kWQStoreDiscoveryMissKey];
+    if ([missed isKindOfClass:NSDate.class] && fabs(missed.timeIntervalSinceNow) < 24 * 60 * 60) return NO;
+
+    NSRecursiveLock *lock = wq_ls_discovery_lock();
+    [lock lock];
+    @try {
+        // Another caller may have found it while this one waited.
+        if (gContainerListProvider(nil).count >= 2) return YES;
+        missed = [NSUserDefaults.standardUserDefaults objectForKey:kWQStoreDiscoveryMissKey];
+        if ([missed isKindOfClass:NSDate.class] && fabs(missed.timeIntervalSinceNow) < 24 * 60 * 60) return NO;
+
+        CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
+        NSString *store = nil;
+        NSString *how = nil;
+        NSMutableArray<NSString *> *candidates = [NSMutableArray new];
+
+        // Direct listing of InternalDaemon is cheap with hotd0g (no id scan);
+        // it is also the path lsd uses for its Caches folder on iOS 26/27.
+        NSString *daemonRoot = @"/private/var/mobile/Containers/Data/InternalDaemon";
+        NSArray<NSString *> *daemons = wq_direct_container_children(daemonRoot);
+        if (!daemons.count) daemons = wq_list(daemonRoot, NULL);
+        for (NSString *container in daemons) {
+            NSString *caches = [container stringByAppendingPathComponent:@"Library/Caches"];
+            for (NSString *name in wq_list(caches, NULL)) {
+                if (![name hasPrefix:@"com.apple.LaunchServices-"] || ![name hasSuffix:@".csstore"]) continue;
+                [candidates addObject:[caches stringByAppendingPathComponent:name]];
+            }
+        }
+        for (NSString *candidate in wq_ls_stores_newest_first(candidates)) {
+            if (wq_ls_store_usable(candidate)) {
+                store = candidate;
+                how = @"daemon listing";
+                break;
+            }
+        }
+        // Bounded inode search fallback (same 20 s cap as the background
+        // discovery); never starts a full scan or asks for confirmation.
+        if (!store) {
+            struct statfs sfs;
+            if (statfs("/private/var/mobile", &sfs) == 0) {
+                int64_t probeInode = 0;
+                int64_t maxInode = wq_volume_max_inode(sfs.f_fsid, &probeInode);
+                if (maxInode > 0) {
+                    NSString *found = wq_scan_for_ls_store(sfs.f_fsid, maxInode, QOS_CLASS_UTILITY, nil, nil);
+                    if (found && wq_ls_store_usable(found)) {
+                        store = found;
+                        how = @"id search";
+                    }
+                }
+            }
+        }
+        double seconds = CFAbsoluteTimeGetCurrent() - started;
+        if (store) {
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:kWQStoreDiscoveryMissKey];
+            wq_log(@"names: LaunchServices database found by %@ in %.1f s: %@", how, seconds, store);
+            return YES;
+        }
+        [NSUserDefaults.standardUserDefaults setObject:NSDate.date forKey:kWQStoreDiscoveryMissKey];
+        wq_log(@"names: LaunchServices database not found (daemon candidates %lu, %.1f s)",
+               (unsigned long)candidates.count, seconds);
+        return NO;
+    } @finally {
+        [lock unlock];
+    }
+}
+
 // The LaunchServices database keeps containers of earlier installs that no
 // longer exist. Drop those (lstat says ENOENT even without access); keep
 // anything that exists or can't be checked.

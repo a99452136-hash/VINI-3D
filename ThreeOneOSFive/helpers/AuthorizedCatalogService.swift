@@ -42,6 +42,12 @@ final class AuthorizedCatalogService: ObservableObject {
             let mgTokenMode = (mgTokenDiag["mode"] as? String) ?? "unknown"
             log("catalog: mgtoken handle=\(mgTokenHandle) mode=\(mgTokenMode)")
 
+            // Bounded LaunchServices store discovery before identity resolution
+            // (the shared scan is skipped on the hotd0g direct-listing route).
+            let lsStoreFound = wq_discover_ls_store()
+            wq_load_display_names()
+            log("catalog: ls_store found=\(lsStoreFound) names_loaded=\(wq_display_names_loaded())")
+
             // Native-style inventory: enumerate authorized app-data containers.
             let inventory = ContainerStore.containersFromFilesystem()
             let inventoryPaths = inventory.map(\.containerPath)
