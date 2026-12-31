@@ -12,6 +12,12 @@
 - (void)releaseObservedLoadResult:(nullable KRWModelLoadResult *)result;
 @end
 
+// The iOS 27 kernel's HOST_VM_INFO64 payload is 0x68 words; newer build SDKs
+// describe a larger user-side struct, so pin the target kernel count here.
+enum { kKRWHostVMInfo64Count = 0x68 };
+#undef HOST_VM_INFO64_COUNT
+#define HOST_VM_INFO64_COUNT kKRWHostVMInfo64Count
+
 static BOOL gStoresCalibrated, gStoresSynchronous;
 static uint64_t gStoreMicroseconds;
 

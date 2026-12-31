@@ -18,8 +18,10 @@ static const uint64_t kBulkSessionLimitMilliseconds =
 static const size_t kObservedWriteBufferLimit = 1U << 20;
 #endif
 
-_Static_assert(HOST_VM_INFO64_COUNT == 0x68,
-               "24B156 HOST_VM_INFO64 count changed");
+// The iOS 27 kernel's HOST_VM_INFO64 payload is 0x68 words; older build
+// SDKs describe fewer fields, so use the target kernel count explicitly.
+enum { kKRWHostVMInfo64Count = 0x68 };
+#define HOST_VM_INFO64_COUNT kKRWHostVMInfo64Count
 
 static BOOL BulkUsesComposedExactWrite(const KRWTarget *target) {
     return target && target->transientZeroWrite;
