@@ -314,14 +314,15 @@ enum KRWAccessProvider {
     }
 
     private static func cachedTokensValid() -> Bool {
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-        guard let url = documents?.appendingPathComponent(".terminus_tokens"),
-              let data = try? Data(contentsOf: url),
-              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+        guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return false
+        }
+        let url = documents.appendingPathComponent(".terminus_tokens")
+        guard let plist = NSDictionary(contentsOf: url) as? [String: Any],
               let boot = plist["boot"] as? String,
               !boot.isEmpty,
               boot == bootSessionUUID(),
-              let tokens = plist["tokens"] as? [String: String],
+              let tokens = plist["tokens"] as? [String: Any],
               !tokens.isEmpty else {
             return false
         }
