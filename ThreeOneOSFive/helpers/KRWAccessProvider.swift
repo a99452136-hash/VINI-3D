@@ -140,15 +140,15 @@ enum KRWAccessProvider {
         }
 
         let opened = terminus_bundle_window(1)
-        guard opened == 1 || terminus_bundle_window_is_open() else {
+        guard opened == 1 || terminus_bundle_window_is_open() != 0 else {
             let reason = cString(terminus_ownership_error())
             log("[kernel] bundle window open failed: \(reason.isEmpty ? "unknown" : reason)")
             return false
         }
         defer {
-            if terminus_bundle_window_is_open() {
+            if terminus_bundle_window_is_open() != 0 {
                 let closed = terminus_bundle_window(0)
-                if closed != 1 && terminus_bundle_window_is_open() {
+                if closed != 1 && terminus_bundle_window_is_open() != 0 {
                     log("[kernel] WARNING: bundle window did not close")
                 }
             }
@@ -443,11 +443,11 @@ enum KRWAccessProvider {
                     object: nil,
                     queue: nil
                 ) { _ in
-                    guard terminus_bundle_window_is_open() else { return }
+                    guard terminus_bundle_window_is_open() != 0 else { return }
                     DispatchQueue.global(qos: .userInitiated).async {
                         KRWAccessProvider.lock.lock()
                         defer { KRWAccessProvider.lock.unlock() }
-                        if terminus_bundle_window_is_open() {
+                        if terminus_bundle_window_is_open() != 0 {
                             let closed = terminus_bundle_window(0)
                             log("[kernel] bundle window closed on lifecycle (\(closed))")
                         }
