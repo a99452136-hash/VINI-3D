@@ -26,6 +26,7 @@ struct ThreeOneOSFiveApp: App {
         let wqHotdog = (wq_hotdog_status() as String?) ?? "nil"
         log("app: 3105 launching - iOS \(AppInfo.osVersion) (\(AppInfo.osBuild)) \(AppInfo.machineName)")
         log("app: wq route=\(wqRoute) hotdog_status=\(wqHotdog)")
+        log(KRWAccessProvider.currentStatusLine())
     }
 
     var body: some Scene {

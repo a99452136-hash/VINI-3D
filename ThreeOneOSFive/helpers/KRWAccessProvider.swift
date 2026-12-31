@@ -1,0 +1,510 @@
+import Foundation
+import UIKit
+import Darwin
+
+/// Optional, additive kernel access for the app bundle path
+/// (/private/var/containers/Bundle/Application/...), backed by the Terminus
+/// engine (iOS 27.0-27.2.1, builds 24A*/24B*). The existing userland/data
+/// container protocols remain the primary path; every method here returns
+/// nil/false without changing anything when the kernel route is unavailable.
+enum KRWAccessProvider {
+    private static let lock = NSRecursiveLock()
+    private static var sandboxEscaped = false
+    private static var bundlePathCache: [String: String] = [:]
+    private static var dataContainerCache: [String: String]?
+    private static var windowObserverTokens: [NSObjectProtocol] = []
+    private static var windowHooksInstalled = false
+
+    private static let bundleContainersRoot = "/private/var/containers/Bundle/Application"
+    private static let dataContainersRoot = "/private/var/mobile/Containers/Data/Application"
+
+    // MARK: - Capability / status
+
+    static var isSupported: Bool {
+#if targetEnvironment(simulator)
+        return false
+#else
+        return terminus_os_supported()
+#endif
+    }
+
+    static func currentStatusLine() -> String {
+        let build = AppInfo.osBuild
+        let machine = AppInfo.machineName
+        let supported = isSupported
+        var active = false
+        if lock.lock(before: Date(timeIntervalSinceNow: 0.05)) {
+            active = sandboxEscaped || outsideWriteTest()
+            lock.unlock()
+        }
+        let window = terminus_bundle_window_is_open() != 0
+        return "[kernel] build=\(build) machine=\(machine) supported=\(supported ? "true" : "false") escaped=\(active ? "true" : "false") bundle_window=\(window ? "open" : "closed")"
+    }
+
+    // MARK: - Public optional fallback methods
+
+    /// Reads Info.plist of an installed app bundle. Without `allowKernelRun`
+    /// (the default) only cached/already-consumed kernel tokens are used, so
+    /// routine userland paths are never delayed by a full kernel run.
+    static func tryReadBundleInfoPlist(bundleID: String, allowKernelRun: Bool = false) -> Data? {
+        guard lock.lock(before: Date(timeIntervalSinceNow: 0.05)) else { return nil }
+        defer { lock.unlock() }
+        return readBundleInfoPlistLocked(bundleID: bundleID, allowKernelRun: allowKernelRun).data
+    }
+
+    /// Resolves the .app path of an installed app. LaunchServices is queried
+    /// first; a sandbox-escaped directory scan is only a fallback.
+    static func tryResolveBundleRootPath(bundleID: String, allowKernelRun: Bool = false) -> String? {
+        guard lock.lock(before: Date(timeIntervalSinceNow: 0.05)) else {
+            if let raw = wq_bundle_path_for_id(bundleID) as String? {
+                let path = ContainerDiscoveryMerger.canonicalPath(raw)
+                if path.hasSuffix(".app") { return path }
+            }
+            return nil
+        }
+        defer { lock.unlock() }
+        return resolveBundleRootPathLocked(bundleID: bundleID, allowKernelRun: allowKernelRun)
+    }
+
+    static func tryIsBundleAccessible(bundleID: String, allowKernelRun: Bool = false) -> Bool {
+        guard lock.lock(before: Date(timeIntervalSinceNow: 0.05)) else { return false }
+        defer { lock.unlock() }
+        guard let path = resolveBundleRootPathLocked(bundleID: bundleID, allowKernelRun: allowKernelRun) else {
+            return false
+        }
+        return directoryReadable(path)
+    }
+
+    /// Resolves a data container through a sandbox-escaped metadata scan.
+    /// This is a fallback only; userland resolution stays primary.
+    static func tryResolveBundleContainer(bundleID: String, allowKernelRun: Bool = false) -> String? {
+        guard lock.lock(before: Date(timeIntervalSinceNow: 0.05)) else { return nil }
+        defer { lock.unlock() }
+        if let cached = dataContainerCache?[bundleID] { return cached }
+        guard canUseSandboxLocked(allowKernelRun: allowKernelRun) else { return nil }
+        let map = dataContainerMapLocked(force: dataContainerCache == nil)
+        return map[bundleID]
+    }
+
+    /// Reads the Info.plist metadata of every installed app bundle using the
+    /// cached/current sandbox tokens. Additive fallback for the userland
+    /// bundle metadata catalog; empty when the kernel route is unavailable.
+    static func tryBundleMetadataCatalog(allowKernelRun: Bool = false) -> [String: ApplicationBundleMetadata] {
+        guard lock.lock(before: Date(timeIntervalSinceNow: 0.05)) else { return [:] }
+        defer { lock.unlock() }
+        guard canUseSandboxLocked(allowKernelRun: allowKernelRun) else { return [:] }
+        scanBundlePathsLocked(overrideExisting: true)
+        var catalog: [String: ApplicationBundleMetadata] = [:]
+        for (bundleID, path) in bundlePathCache {
+            guard let data = readFile(path + "/Info.plist").data,
+                  let metadata = ApplicationBundleMetadataReader.metadata(from: data) else {
+                continue
+            }
+            catalog[metadata.bundleID] = metadata
+        }
+        return catalog
+    }
+
+    /// Writes a file inside an app bundle using the Terminus bundle window.
+    /// The window is always closed before returning. Returns false, without
+    /// modifying anything, on unsupported builds or any failed step.
+    static func tryWritePatch(path: String, data: Data) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let target = ContainerDiscoveryMerger.canonicalPath(path)
+        guard target.hasPrefix("/private/var/containers/Bundle/") else {
+            log("[kernel] bundle write rejected: path outside bundle root: \(target)")
+            return false
+        }
+        guard canUseSandboxLocked(allowKernelRun: true) else {
+            log("[kernel] bundle write skipped: sandbox escape unavailable")
+            return false
+        }
+        installWindowHooksIfNeeded()
+
+        let parent = (target as NSString).deletingLastPathComponent
+        var ownershipTargets: [String] = []
+        for candidate in [target, parent] where !candidate.isEmpty {
+            var info = stat()
+            if lstat(candidate, &info) == 0, info.st_uid != getuid() {
+                ownershipTargets.append(candidate)
+            }
+        }
+        if !ownershipTargets.isEmpty {
+            let changed = terminus_take_ownership(ownershipTargets)
+            if changed < 0 {
+                let reason = cString(terminus_ownership_error())
+                log("[kernel] bundle ownership failed for \(target): \(reason.isEmpty ? "unknown" : reason)")
+                return false
+            }
+        }
+
+        let opened = terminus_bundle_window(1)
+        guard opened == 1 || terminus_bundle_window_is_open() else {
+            let reason = cString(terminus_ownership_error())
+            log("[kernel] bundle window open failed: \(reason.isEmpty ? "unknown" : reason)")
+            return false
+        }
+        defer {
+            if terminus_bundle_window_is_open() {
+                let closed = terminus_bundle_window(0)
+                if closed != 1 && terminus_bundle_window_is_open() {
+                    log("[kernel] WARNING: bundle window did not close")
+                }
+            }
+        }
+
+        do {
+            try data.write(to: URL(fileURLWithPath: target), options: [.atomic])
+            log("[kernel] bundle write ok path=\(target) bytes=\(data.count)")
+            return true
+        } catch {
+            log("[kernel] bundle write failed path=\(target) error=\(error.localizedDescription)")
+            return false
+        }
+    }
+
+    // MARK: - Diagnostics probe ("Probar descubrimiento")
+
+    /// Runs the explicit kernel diagnostic: consumes cached tokens when they
+    /// exist, otherwise performs the full Terminus sandbox escape, then checks
+    /// real bundle reads and compares the userland result captured before it.
+    static func diagnosticsProbe(bundleIDs: [String]) -> [String] {
+        var lines: [String] = []
+        func add(_ text: String) {
+            let line = text.hasPrefix("[kernel]") ? text : "[kernel] " + text
+            lines.append(line)
+            log(line)
+        }
+
+        let build = AppInfo.osBuild
+        let machine = AppInfo.machineName
+        let supported = isSupported
+        add("os_build=\(build) machine=\(machine) supported=\(supported ? "true" : "false")")
+        guard supported else {
+            add("disabled: Terminus kernel access requires iOS 27.0-27.2.1 (builds 24A*/24B*)")
+            return lines
+        }
+
+        // Capture the primary (userland) result before the process receives
+        // any sandbox token, so the comparison is meaningful.
+        var precheck: [String: (path: String?, data: Data?, error: Int32)] = [:]
+        for bundleID in bundleIDs {
+            let raw = wq_bundle_path_for_id(bundleID) as String?
+            let path = raw.map { ContainerDiscoveryMerger.canonicalPath($0) }
+            if let path = path {
+                let read = readFile(path + "/Info.plist")
+                precheck[bundleID] = (path, read.data, read.error)
+            } else {
+                precheck[bundleID] = (nil, nil, ENOENT)
+            }
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        add("tokens_cached=\(cachedTokensValid() ? "true" : "false")")
+        let startedActive = sandboxEscaped || outsideWriteTest()
+        if startedActive {
+            sandboxEscaped = true
+            add("sandbox_escape=already_active")
+        } else if terminus_consume_cached_tokens() {
+            sandboxEscaped = true
+            add("cached_tokens_consume=ok")
+        } else {
+            add("cached_tokens_consume=fail")
+            add("sandbox_escape=starting (Terminus ANE; first run may download the exact kernelcache)")
+            let rc = terminus_sandbox_escape()
+            let status = cString(terminus_last_status())
+            add("sandbox_escape_rc=\(rc) status=\(status.isEmpty ? "none" : status)")
+            if rc == 0 {
+                sandboxEscaped = true
+            }
+        }
+        let writeOK = outsideWriteTest()
+        if sandboxEscaped && !writeOK {
+            add("WARNING: sandbox escape reported but outside write test failed")
+        }
+        add("outside_write=\(writeOK ? "ok" : "fail")")
+        add("bundle_root=\(directoryReadable(bundleContainersRoot) ? "readable" : "denied")")
+        add("bundle_window=\(terminus_bundle_window_is_open() != 0 ? "open" : "closed")")
+        installWindowHooksIfNeeded()
+
+        let dataMap = (sandboxEscaped || writeOK) ? dataContainerMapLocked(force: dataContainerCache == nil) : [:]
+
+        for bundleID in bundleIDs {
+            add("bundle=\(bundleID)")
+            let pre = precheck[bundleID]
+            if let prePath = pre?.path {
+                if let data = pre?.data, let meta = ApplicationBundleMetadataReader.metadata(from: data) {
+                    add("  userland_app_path=\(prePath)")
+                    add("  userland_info_plist=ok size=\(data.count) id=\(meta.bundleID) name=\(meta.displayName) version=\(meta.version)")
+                } else {
+                    add("  userland_app_path=\(prePath)")
+                    add("  userland_info_plist=fail errno=\(pre?.error ?? ENOENT)")
+                }
+            } else {
+                add("  userland_app_path=nil")
+                add("  userland_info_plist=fail errno=\(pre?.error ?? ENOENT)")
+            }
+
+            let resolved = resolveBundleRootPathLocked(bundleID: bundleID, allowKernelRun: false)
+            add("  kernel_app_path=\(resolved ?? "nil")")
+            if let resolved = resolved {
+                let read = readFile(resolved + "/Info.plist")
+                if let data = read.data, let meta = ApplicationBundleMetadataReader.metadata(from: data) {
+                    add("  kernel_info_plist=ok size=\(data.count) id=\(meta.bundleID) name=\(meta.displayName) version=\(meta.version)")
+                } else {
+                    add("  kernel_info_plist=fail errno=\(read.error)")
+                }
+                add("  kernel_bundle_dir=\(directoryReadable(resolved) ? "readable" : "denied")")
+            } else {
+                add("  kernel_info_plist=fail (no bundle path)")
+                add("  kernel_bundle_dir=denied")
+            }
+            add("  kernel_data_container=\(dataMap[bundleID] ?? "nil")")
+        }
+
+        let window = terminus_bundle_window_is_open() != 0
+        if window {
+            add("bundle_window_after=open (left unchanged by read-only probe)")
+        }
+        let tail = cString(terminus_log_tail())
+        if !tail.isEmpty {
+            let tailLines = tail.split(separator: "\n").suffix(16)
+            add("engine_log_tail_lines=\(tailLines.count)")
+            for line in tailLines {
+                add("  | \(line)")
+            }
+        }
+        return lines
+    }
+
+    // MARK: - Activation
+
+    private static func canUseSandboxLocked(allowKernelRun: Bool) -> Bool {
+        if sandboxEscaped || outsideWriteTest() {
+            sandboxEscaped = true
+            return true
+        }
+        guard isSupported else { return false }
+        if terminus_consume_cached_tokens() {
+            sandboxEscaped = true
+            log("[kernel] cached sandbox tokens consumed")
+            installWindowHooksIfNeeded()
+            return true
+        }
+        guard allowKernelRun else { return false }
+        log("[kernel] starting Terminus sandbox escape (build=\(AppInfo.osBuild) machine=\(AppInfo.machineName))")
+        let rc = terminus_sandbox_escape()
+        let status = cString(terminus_last_status())
+        let writeOK = outsideWriteTest()
+        if rc == 0 && writeOK {
+            sandboxEscaped = true
+            log("[kernel] Terminus sandbox escape OK: \(status.isEmpty ? "tokens consumed" : status)")
+            installWindowHooksIfNeeded()
+            return true
+        }
+        log("[kernel] Terminus sandbox escape failed rc=\(rc) status=\(status.isEmpty ? "none" : status) outside_write=\(writeOK ? "ok" : "fail")")
+        let tail = cString(terminus_log_tail())
+        for line in tail.split(separator: "\n").suffix(10) {
+            log("[kernel][tail] \(line)")
+        }
+        return false
+    }
+
+    private static func cachedTokensValid() -> Bool {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        guard let url = documents?.appendingPathComponent(".terminus_tokens"),
+              let data = try? Data(contentsOf: url),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+              let boot = plist["boot"] as? String,
+              !boot.isEmpty,
+              boot == bootSessionUUID(),
+              let tokens = plist["tokens"] as? [String: String],
+              !tokens.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    private static func bootSessionUUID() -> String {
+        var value = [CChar](repeating: 0, count: 64)
+        var size = value.count - 1
+        guard sysctlbyname("kern.bootsessionuuid", &value, &size, nil, 0) == 0 else { return "" }
+        return String(cString: value)
+    }
+
+    // MARK: - Bundle / data resolution
+
+    private struct InfoPlistReadResult {
+        let data: Data?
+        let path: String?
+        let error: Int32
+    }
+
+    private static func readBundleInfoPlistLocked(bundleID: String, allowKernelRun: Bool) -> InfoPlistReadResult {
+        guard let path = resolveBundleRootPathLocked(bundleID: bundleID, allowKernelRun: allowKernelRun) else {
+            return InfoPlistReadResult(data: nil, path: nil, error: ENOENT)
+        }
+        let first = readFile(path + "/Info.plist")
+        if let data = first.data {
+            return InfoPlistReadResult(data: data, path: path, error: 0)
+        }
+        // The LaunchServices path can be an earlier install's record. When
+        // the sandbox is open, rescan once and retry the live bundle.
+        if canUseSandboxLocked(allowKernelRun: false) {
+            scanBundlePathsLocked(overrideExisting: true)
+            if let better = bundlePathCache[bundleID], better != path {
+                let second = readFile(better + "/Info.plist")
+                if let data = second.data {
+                    return InfoPlistReadResult(data: data, path: better, error: 0)
+                }
+                return InfoPlistReadResult(data: nil, path: better, error: second.error)
+            }
+        }
+        return InfoPlistReadResult(data: nil, path: path, error: first.error)
+    }
+
+    private static func resolveBundleRootPathLocked(bundleID: String, allowKernelRun: Bool) -> String? {
+        if let cached = bundlePathCache[bundleID] { return cached }
+        if let raw = wq_bundle_path_for_id(bundleID) as String? {
+            let path = ContainerDiscoveryMerger.canonicalPath(raw)
+            if path.hasSuffix(".app") {
+                bundlePathCache[bundleID] = path
+                return path
+            }
+        }
+        guard canUseSandboxLocked(allowKernelRun: allowKernelRun) else { return nil }
+        scanBundlePathsLocked(overrideExisting: false)
+        return bundlePathCache[bundleID]
+    }
+
+    private static func scanBundlePathsLocked(overrideExisting: Bool = false) {
+        guard let containers = try? FileManager.default.contentsOfDirectory(atPath: bundleContainersRoot) else {
+            return
+        }
+        for container in containers {
+            guard UUID(uuidString: container) != nil else { continue }
+            let containerPath = bundleContainersRoot + "/" + container
+            guard let children = try? FileManager.default.contentsOfDirectory(atPath: containerPath) else { continue }
+            for child in children where child.hasSuffix(".app") {
+                let appPath = containerPath + "/" + child
+                let infoPath = appPath + "/Info.plist"
+                guard let read = readFile(infoPath).data,
+                      let plist = try? PropertyListSerialization.propertyList(from: read, options: [], format: nil) as? [String: Any],
+                      let bundleID = plist["CFBundleIdentifier"] as? String,
+                      !bundleID.isEmpty else { continue }
+                if overrideExisting || bundlePathCache[bundleID] == nil {
+                    bundlePathCache[bundleID] = appPath
+                }
+            }
+        }
+    }
+
+    private static func dataContainerMapLocked(force: Bool) -> [String: String] {
+        if !force, let cached = dataContainerCache { return cached }
+        guard let dirs = try? FileManager.default.contentsOfDirectory(atPath: dataContainersRoot) else {
+            return dataContainerCache ?? [:]
+        }
+        var map: [String: String] = [:]
+        let metadataName = ".com.apple.mobile_container_manager.metadata.plist"
+        for dir in dirs {
+            guard UUID(uuidString: dir) != nil else { continue }
+            let containerPath = dataContainersRoot + "/" + dir
+            guard let data = readFile(containerPath + "/" + metadataName).data,
+                  let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+                  let bundleID = plist["MCMMetadataIdentifier"] as? String,
+                  !bundleID.isEmpty else { continue }
+            if map[bundleID] == nil {
+                map[bundleID] = containerPath
+            }
+        }
+        if !map.isEmpty {
+            dataContainerCache = map
+        }
+        return map
+    }
+
+    // MARK: - Window lifecycle safety
+
+    private static func installWindowHooksIfNeeded() {
+        guard !windowHooksInstalled else { return }
+        windowHooksInstalled = true
+        let install = {
+            let names: [Notification.Name] = [
+                UIApplication.willResignActiveNotification,
+                UIApplication.didEnterBackgroundNotification,
+                UIApplication.willTerminateNotification,
+            ]
+            for name in names {
+                let token = NotificationCenter.default.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: nil
+                ) { _ in
+                    guard terminus_bundle_window_is_open() else { return }
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        KRWAccessProvider.lock.lock()
+                        defer { KRWAccessProvider.lock.unlock() }
+                        if terminus_bundle_window_is_open() {
+                            let closed = terminus_bundle_window(0)
+                            log("[kernel] bundle window closed on lifecycle (\(closed))")
+                        }
+                    }
+                }
+                KRWAccessProvider.windowObserverTokens.append(token)
+            }
+        }
+        if Thread.isMainThread {
+            install()
+        } else {
+            DispatchQueue.main.async(execute: install)
+        }
+    }
+
+    // MARK: - Filesystem helpers
+
+    private static func readFile(_ path: String) -> (data: Data?, error: Int32) {
+        let fd = open(path, O_RDONLY)
+        guard fd >= 0 else { return (nil, errno) }
+        defer { close(fd) }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            if count > 0 {
+                data.append(contentsOf: buffer[0..<count])
+                if data.count > 8 * 1024 * 1024 { break }
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                return (nil, errno)
+            }
+        }
+        return (data, 0)
+    }
+
+    private static func directoryReadable(_ path: String) -> Bool {
+        let fd = open(path, O_RDONLY | O_DIRECTORY)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        return true
+    }
+
+    private static func outsideWriteTest() -> Bool {
+        let path = "/var/mobile/.sbx_check_3105"
+        let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH)
+        guard fd >= 0 else { return false }
+        close(fd)
+        unlink(path)
+        return true
+    }
+
+    private static func cString(_ pointer: UnsafePointer<CChar>?) -> String {
+        guard let pointer = pointer else { return "" }
+        return String(cString: pointer)
+    }
+}

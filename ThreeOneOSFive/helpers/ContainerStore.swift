@@ -237,6 +237,20 @@ enum ContainerStore {
                 catalog[metadata.bundleID] = metadata
             }
         }
+        // Additive fallback only: if the kernel sandbox tokens are already
+        // available (or cached for this boot), fill in bundles the userland
+        // scan could not read. Never starts a kernel run on its own.
+        let kernelCatalog = KRWAccessProvider.tryBundleMetadataCatalog()
+        if !kernelCatalog.isEmpty {
+            var merged = 0
+            for (bundleID, metadata) in kernelCatalog where catalog[bundleID] == nil {
+                catalog[bundleID] = metadata
+                merged += 1
+            }
+            if merged > 0 {
+                log("browser: kernel bundle fallback merged \(merged) of \(kernelCatalog.count) metadata entries")
+            }
+        }
         log("browser: app-bundle metadata resolved \(catalog.count) names")
         return catalog
     }

@@ -552,6 +552,7 @@ struct AccessDiagnosticsSheet: View {
                     out.append("  wq_grant=\(grant ? "ok" : "fail")")
                 }
             }
+            out.append(contentsOf: KRWAccessProvider.diagnosticsProbe(bundleIDs: bundleIDs))
             await MainActor.run {
                 tokenRows = tokenOut
                 rows = out

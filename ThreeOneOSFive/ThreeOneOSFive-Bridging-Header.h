@@ -8,6 +8,7 @@
 #import "helpers/AppIconHelper.h"
 #import "helpers/DisplayIdentity.h"
 #import "exploit/WQLaunchServicesPhase1.h"
+#import "terminus/terminus_bridge.h"
 
 #import "../Vendor/WQFiles/WQEmbedded.h"
 #import "../Vendor/WQFiles/WQAccess.h"
