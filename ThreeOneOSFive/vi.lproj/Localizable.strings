@@ -76,6 +76,7 @@
 "tab.home" = "Trang chủ";
 "tab.files" = "Tệp";
 "tab.patches" = "Patch";
+"tab.bundle" = "Bundle";
 "tab.cleaner" = "Dọn dẹp";
 
 "cleaner.title" = "Dọn dẹp";

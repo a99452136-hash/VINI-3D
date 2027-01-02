@@ -2,6 +2,29 @@ import Foundation
 import UIKit
 import Darwin
 
+struct KernelDirectoryEntry: Identifiable, Hashable {
+    let name: String
+    let path: String
+    let isDirectory: Bool
+    let isSymbolicLink: Bool
+    let size: Int64
+    let mode: UInt16
+    let uid: UInt32
+    let gid: UInt32
+
+    var id: String { path }
+    var permissionsText: String { String(format: "%03o", Int(mode & 0o777)) }
+}
+
+struct KernelBundleApp: Identifiable, Hashable {
+    let bundleID: String
+    let displayName: String
+    let version: String
+    let appPath: String
+
+    var id: String { appPath }
+}
+
 /// Optional, additive kernel access for the app bundle path
 /// (/private/var/containers/Bundle/Application/...), backed by the Terminus
 /// engine (iOS 27.0-27.2.1, builds 24A*/24B*). The existing userland/data
@@ -278,6 +301,180 @@ enum KRWAccessProvider {
             }
         }
         return lines
+    }
+
+    // MARK: - Experimental kernel bundle browser
+
+    static var bundleContainersRootPath: String { bundleContainersRoot }
+
+    /// True when Terminus sandbox escape has made this process able to read
+    /// and write outside its container in the current boot.
+    static var isKernelActive: Bool {
+        guard lock.lock(before: Date(timeIntervalSinceNow: 0.05)) else { return false }
+        defer { lock.unlock() }
+        if sandboxEscaped { return true }
+        if isSupported && outsideWriteTest() {
+            sandboxEscaped = true
+            installWindowHooksIfNeeded()
+            return true
+        }
+        return false
+    }
+
+    /// Explicit activation used by the experimental Bundle tab. Consumes
+    /// cached tokens when available, otherwise runs the full Terminus
+    /// sandbox escape. Refuses to run on unsupported builds.
+    @discardableResult
+    static func activateKernelAccess() -> (ok: Bool, message: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isSupported else {
+            return (false, "unsupported: Terminus requires iOS 27.0-27.2.1 (builds 24A*/24B*)")
+        }
+        if sandboxEscaped || outsideWriteTest() {
+            sandboxEscaped = true
+            installWindowHooksIfNeeded()
+            return (true, "already active")
+        }
+        if terminus_consume_cached_tokens() {
+            sandboxEscaped = true
+            installWindowHooksIfNeeded()
+            return (true, "cached tokens consumed")
+        }
+        log("[kernel] browser: starting Terminus sandbox escape (build=\(AppInfo.osBuild) machine=\(AppInfo.machineName))")
+        let rc = terminus_sandbox_escape()
+        let status = cString(terminus_last_status())
+        let writeOK = outsideWriteTest()
+        if rc == 0 && writeOK {
+            sandboxEscaped = true
+            installWindowHooksIfNeeded()
+            log("[kernel] browser: sandbox escape OK (\(status.isEmpty ? "tokens consumed" : status))")
+            return (true, status.isEmpty ? "sandbox escape ok" : status)
+        }
+        log("[kernel] browser: sandbox escape FAILED rc=\(rc) status=\(status.isEmpty ? "none" : status) outside_write=\(writeOK ? "ok" : "fail")")
+        let tail = cString(terminus_log_tail())
+        for line in tail.split(separator: "\n").suffix(10) {
+            log("[kernel][tail] \(line)")
+        }
+        return (false, "rc=\(rc) status=\(status.isEmpty ? "none" : status) outside_write=\(writeOK ? "ok" : "fail")")
+    }
+
+    /// Lists installed app bundles by reading Info.plist through the
+    /// kernel-enabled process. Never updates the userland browser state.
+    static func listInstalledBundles(allowKernelRun: Bool = false) -> (apps: [KernelBundleApp], error: Int32) {
+        guard lock.lock(before: Date(timeIntervalSinceNow: 0.05)) else { return ([], EDEADLK) }
+        defer { lock.unlock() }
+        guard canUseSandboxLocked(allowKernelRun: allowKernelRun) else { return ([], EACCES) }
+        let root = bundleContainersRoot
+        let containerNames: [String]
+        do {
+            containerNames = try FileManager.default.contentsOfDirectory(atPath: root)
+        } catch {
+            let code = Int32((error as NSError).code)
+            return ([], code == 0 ? EIO : code)
+        }
+        var apps: [KernelBundleApp] = []
+        for container in containerNames where UUID(uuidString: container) != nil {
+            let containerPath = root + "/" + container
+            guard let children = try? FileManager.default.contentsOfDirectory(atPath: containerPath) else { continue }
+            for child in children where child.hasSuffix(".app") {
+                let appPath = containerPath + "/" + child
+                guard let data = readFile(appPath + "/Info.plist").data,
+                      let meta = ApplicationBundleMetadataReader.metadata(from: data) else { continue }
+                apps.append(KernelBundleApp(
+                    bundleID: meta.bundleID,
+                    displayName: meta.displayName,
+                    version: meta.version,
+                    appPath: appPath
+                ))
+            }
+        }
+        apps.sort {
+            let order = $0.displayName.localizedCaseInsensitiveCompare($1.displayName)
+            if order != .orderedSame { return order == .orderedAscending }
+            return $0.appPath < $1.appPath
+        }
+        return (apps, 0)
+    }
+
+    /// Lists a directory using only the kernel-enabled process state.
+    static func listDirectory(path: String, allowKernelRun: Bool = false) -> (entries: [KernelDirectoryEntry], error: Int32) {
+        let canonical = ContainerDiscoveryMerger.canonicalPath(path)
+        guard lock.lock(before: Date(timeIntervalSinceNow: 0.05)) else { return ([], EDEADLK) }
+        defer { lock.unlock() }
+        guard canUseSandboxLocked(allowKernelRun: allowKernelRun) else { return ([], EACCES) }
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: canonical)
+        } catch {
+            let code = Int32((error as NSError).code)
+            return ([], code == 0 ? EIO : code)
+        }
+        var entries: [KernelDirectoryEntry] = []
+        entries.reserveCapacity(names.count)
+        for name in names {
+            let fullPath = (canonical as NSString).appendingPathComponent(name)
+            var info = stat()
+            guard lstat(fullPath, &info) == 0 else { continue }
+            let fileType = UInt32(info.st_mode) & UInt32(S_IFMT)
+            entries.append(KernelDirectoryEntry(
+                name: name,
+                path: fullPath,
+                isDirectory: fileType == UInt32(S_IFDIR),
+                isSymbolicLink: fileType == UInt32(S_IFLNK),
+                size: Int64(info.st_size),
+                mode: UInt16(info.st_mode),
+                uid: UInt32(info.st_uid),
+                gid: UInt32(info.st_gid)
+            ))
+        }
+        entries.sort {
+            if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
+            let order = $0.name.localizedCaseInsensitiveCompare($1.name)
+            if order != .orderedSame { return order == .orderedAscending }
+            return $0.name < $1.name
+        }
+        return (entries, 0)
+    }
+
+    /// Reads a file for the experimental browser, capped at maxBytes.
+    static func readFileForBrowser(
+        path: String,
+        maxBytes: Int = 512 * 1024,
+        allowKernelRun: Bool = false
+    ) -> (data: Data?, totalSize: Int64, truncated: Bool, error: Int32) {
+        let canonical = ContainerDiscoveryMerger.canonicalPath(path)
+        guard lock.lock(before: Date(timeIntervalSinceNow: 0.05)) else { return (nil, 0, false, EDEADLK) }
+        defer { lock.unlock() }
+        guard canUseSandboxLocked(allowKernelRun: allowKernelRun) else { return (nil, 0, false, EACCES) }
+        var info = stat()
+        let totalSize = lstat(canonical, &info) == 0 ? Int64(info.st_size) : 0
+        let fd = open(canonical, O_RDONLY)
+        guard fd >= 0 else { return (nil, totalSize, false, errno) }
+        defer { close(fd) }
+        let limit = max(0, maxBytes)
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        var truncated = false
+        while data.count < limit {
+            let remaining = limit - data.count
+            let want = min(buffer.count, remaining)
+            let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, want) }
+            if count > 0 {
+                data.append(contentsOf: buffer[0..<count])
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                return (data.isEmpty ? nil : data, totalSize, false, errno)
+            }
+        }
+        if data.count >= limit && limit > 0 {
+            var probe: UInt8 = 0
+            if read(fd, &probe, 1) > 0 { truncated = true }
+        }
+        return (data, totalSize, truncated, 0)
     }
 
     // MARK: - Activation

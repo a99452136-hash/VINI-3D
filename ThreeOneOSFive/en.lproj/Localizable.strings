@@ -76,6 +76,7 @@
 "tab.home" = "Home";
 "tab.files" = "Files";
 "tab.patches" = "Patches";
+"tab.bundle" = "Bundle";
 "tab.cleaner" = "Cleaner";
 
 "cleaner.title" = "Cleaner";
