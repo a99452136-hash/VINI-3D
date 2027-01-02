@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import UIKit
 import Darwin
@@ -212,6 +213,286 @@ enum KRWAccessProvider {
             log("[kernel] bundle write failed path=\(target) error=\(error.localizedDescription)")
             return false
         }
+    }
+
+    /// Streams a local file into a bundle target through the Terminus bundle
+    /// window without loading the whole payload into memory. Used for large
+    /// kernel patch replacements and restores.
+    static func tryWritePatchFromFile(path: String, sourceFileURL: URL) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let target = ContainerDiscoveryMerger.canonicalPath(path)
+        guard target.hasPrefix("/private/var/containers/Bundle/") else {
+            log("[kernel] bundle write rejected: path outside bundle root: \(target)")
+            return false
+        }
+        guard canUseSandboxLocked(allowKernelRun: true) else {
+            log("[kernel] bundle write skipped: sandbox escape unavailable")
+            return false
+        }
+        installWindowHooksIfNeeded()
+
+        let sourceFD = open(sourceFileURL.path, O_RDONLY)
+        guard sourceFD >= 0 else {
+            let code = errno
+            log("[kernel] bundle write failed path=\(target) reason=source_open_failed source=\(sourceFileURL.path) errno=\(code)")
+            return false
+        }
+        defer { close(sourceFD) }
+        var sourceInfo = stat()
+        guard fstat(sourceFD, &sourceInfo) == 0,
+              (UInt32(sourceInfo.st_mode) & UInt32(S_IFMT)) == UInt32(S_IFREG) else {
+            log("[kernel] bundle write failed path=\(target) reason=source_not_regular_file source=\(sourceFileURL.path)")
+            return false
+        }
+
+        let parent = (target as NSString).deletingLastPathComponent
+        var parentInfo = stat()
+        if lstat(parent, &parentInfo) != 0 {
+            let code = errno
+            log("[kernel] bundle write failed path=\(target) reason=parent_missing parent=\(parent) errno=\(code)")
+            return false
+        }
+        let parentType = UInt32(parentInfo.st_mode) & UInt32(S_IFMT)
+        if parentType == UInt32(S_IFLNK) {
+            log("[kernel] bundle write failed path=\(target) reason=parent_symlink parent=\(parent)")
+            return false
+        }
+        if parentType != UInt32(S_IFDIR) {
+            log("[kernel] bundle write failed path=\(target) reason=parent_not_directory parent=\(parent)")
+            return false
+        }
+        var targetInfo = stat()
+        if lstat(target, &targetInfo) == 0 {
+            let targetType = UInt32(targetInfo.st_mode) & UInt32(S_IFMT)
+            if targetType == UInt32(S_IFDIR) {
+                log("[kernel] bundle write failed path=\(target) reason=target_is_directory")
+                return false
+            }
+            if targetType == UInt32(S_IFLNK) {
+                log("[kernel] bundle write failed path=\(target) reason=target_symlink")
+                return false
+            }
+        }
+        var ownershipTargets: [String] = []
+        for candidate in [target, parent] where !candidate.isEmpty {
+            var info = stat()
+            if lstat(candidate, &info) == 0, info.st_uid != getuid() {
+                ownershipTargets.append(candidate)
+            }
+        }
+        if !ownershipTargets.isEmpty {
+            let changed = terminus_take_ownership(ownershipTargets)
+            if changed < 0 {
+                let reason = cString(terminus_ownership_error())
+                log("[kernel] bundle ownership failed for \(target): \(reason.isEmpty ? "unknown" : reason)")
+                return false
+            }
+        }
+
+        let opened = terminus_bundle_window(1)
+        guard opened == 1 || terminus_bundle_window_is_open() != 0 else {
+            let reason = cString(terminus_ownership_error())
+            log("[kernel] bundle window open failed: \(reason.isEmpty ? "unknown" : reason)")
+            return false
+        }
+        defer {
+            if terminus_bundle_window_is_open() != 0 {
+                let closed = terminus_bundle_window(0)
+                if closed != 1 && terminus_bundle_window_is_open() != 0 {
+                    log("[kernel] WARNING: bundle window did not close")
+                }
+            }
+        }
+
+        let dstFD = open(target, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        guard dstFD >= 0 else {
+            let code = errno
+            log("[kernel] bundle write failed path=\(target) reason=open_failed errno=\(code)")
+            return false
+        }
+        var buffer = [UInt8](repeating: 0, count: 1024 * 1024)
+        var total: Int64 = 0
+        var copyError: Int32 = 0
+        copyLoop: while true {
+            let count = buffer.withUnsafeMutableBytes { read(sourceFD, $0.baseAddress, $0.count) }
+            if count > 0 {
+                var offset = 0
+                while offset < count {
+                    let written = buffer.withUnsafeBytes {
+                        write(dstFD, $0.baseAddress!.advanced(by: offset), count - offset)
+                    }
+                    if written > 0 {
+                        offset += written
+                    } else if written < 0 && errno == EINTR {
+                        continue
+                    } else {
+                        copyError = errno == 0 ? EIO : errno
+                        break copyLoop
+                    }
+                }
+                total += Int64(count)
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                copyError = errno == 0 ? EIO : errno
+                break
+            }
+        }
+        if copyError != 0 {
+            close(dstFD)
+            log("[kernel] bundle write failed path=\(target) reason=copy_failed errno=\(copyError) bytes=\(total)")
+            return false
+        }
+        if fsync(dstFD) != 0 {
+            let code = errno
+            close(dstFD)
+            log("[kernel] bundle write failed path=\(target) reason=fsync_failed errno=\(code) bytes=\(total)")
+            return false
+        }
+        if close(dstFD) != 0 {
+            let code = errno
+            log("[kernel] bundle write failed path=\(target) reason=close_failed errno=\(code) bytes=\(total)")
+            return false
+        }
+        log("[kernel] bundle write ok path=\(target) bytes=\(total)")
+        return true
+    }
+
+    /// Streams a file from an app bundle into a local app-sandbox file (used
+    /// for large backups). Never loads the whole file into memory.
+    static func copyBundleFileToLocal(
+        path: String,
+        localURL: URL,
+        allowKernelRun: Bool = false
+    ) -> (bytes: Int64, error: Int32) {
+        let canonical = ContainerDiscoveryMerger.canonicalPath(path)
+        guard canonical.hasPrefix("/private/var/containers/Bundle/") else {
+            return (0, EPERM)
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard canUseSandboxLocked(allowKernelRun: allowKernelRun) else {
+            return (0, EACCES)
+        }
+        var info = stat()
+        guard lstat(canonical, &info) == 0 else {
+            return (0, errno)
+        }
+        let fileType = UInt32(info.st_mode) & UInt32(S_IFMT)
+        if fileType == UInt32(S_IFDIR) {
+            return (0, EISDIR)
+        }
+        if fileType != UInt32(S_IFREG) {
+            return (0, EINVAL)
+        }
+        let sourceFD = open(canonical, O_RDONLY)
+        guard sourceFD >= 0 else {
+            return (0, errno)
+        }
+        defer { close(sourceFD) }
+        let destFD = open(localURL.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
+        guard destFD >= 0 else {
+            return (0, errno)
+        }
+        var buffer = [UInt8](repeating: 0, count: 1024 * 1024)
+        var total: Int64 = 0
+        var copyError: Int32 = 0
+        copyLoop: while true {
+            let count = buffer.withUnsafeMutableBytes { read(sourceFD, $0.baseAddress, $0.count) }
+            if count > 0 {
+                var offset = 0
+                while offset < count {
+                    let written = buffer.withUnsafeBytes {
+                        write(destFD, $0.baseAddress!.advanced(by: offset), count - offset)
+                    }
+                    if written > 0 {
+                        offset += written
+                    } else if written < 0 && errno == EINTR {
+                        continue
+                    } else {
+                        copyError = errno == 0 ? EIO : errno
+                        break copyLoop
+                    }
+                }
+                total += Int64(count)
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                copyError = errno == 0 ? EIO : errno
+                break
+            }
+        }
+        if copyError == 0 && fsync(destFD) != 0 {
+            copyError = errno == 0 ? EIO : errno
+        }
+        if close(destFD) != 0 && copyError == 0 {
+            copyError = errno == 0 ? EIO : errno
+        }
+        if copyError != 0 {
+            unlink(localURL.path)
+            return (total, copyError)
+        }
+        return (total, 0)
+    }
+
+    /// Computes size and SHA-256 of a bundle file with streaming reads through
+    /// the kernel-enabled process state. Used to verify writes/restores
+    /// without loading the file into memory.
+    static func digestBundleFile(
+        path: String,
+        allowKernelRun: Bool = false
+    ) -> (digest: String?, size: Int64, error: Int32) {
+        let canonical = ContainerDiscoveryMerger.canonicalPath(path)
+        guard canonical.hasPrefix("/private/var/containers/Bundle/") else {
+            return (nil, 0, EPERM)
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard canUseSandboxLocked(allowKernelRun: allowKernelRun) else {
+            return (nil, 0, EACCES)
+        }
+        var info = stat()
+        guard lstat(canonical, &info) == 0 else {
+            return (nil, 0, errno)
+        }
+        let fileType = UInt32(info.st_mode) & UInt32(S_IFMT)
+        if fileType == UInt32(S_IFDIR) {
+            return (nil, 0, EISDIR)
+        }
+        if fileType != UInt32(S_IFREG) {
+            return (nil, 0, EINVAL)
+        }
+        let fd = open(canonical, O_RDONLY)
+        guard fd >= 0 else {
+            return (nil, 0, errno)
+        }
+        defer { close(fd) }
+        var hasher = SHA256()
+        var buffer = [UInt8](repeating: 0, count: 1024 * 1024)
+        var total: Int64 = 0
+        while true {
+            let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            if count > 0 {
+                hasher.update(data: Data(buffer[0..<count]))
+                total += Int64(count)
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                return (nil, total, errno == 0 ? EIO : errno)
+            }
+        }
+        return (hexString(hasher.finalize()), total, 0)
+    }
+
+    private static func hexString(_ digest: SHA256.Digest) -> String {
+        digest.map { String(format: "%02x", $0) }.joined()
     }
 
     /// Deletes a file inside an app bundle using the Terminus bundle window.

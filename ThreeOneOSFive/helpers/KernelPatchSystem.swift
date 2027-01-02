@@ -64,6 +64,7 @@ enum KernelPatchError: Error, LocalizedError {
     case symlinkTarget(String)
     case readFailed(String, Int32)
     case backupFailed(String)
+    case missingPayload(String)
     case writeFailed(String)
     case alreadyApplied
     case notApplied
@@ -94,6 +95,8 @@ enum KernelPatchError: Error, LocalizedError {
             return "No se pudo leer \(path) (errno=\(code))."
         case .backupFailed(let detail):
             return "No se pudo crear el respaldo: \(detail)."
+        case .missingPayload(let path):
+            return "Falta el archivo de reemplazo para \(path). Edita la regla y vuelve a elegir el archivo."
         case .writeFailed(let path):
             return "Escritura kernel falló en \(path)."
         case .alreadyApplied:
@@ -137,18 +140,73 @@ enum KernelPatchPaths {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
+
+    static func payloadsDirectory() throws -> URL {
+        let dir = try rootURL().appendingPathComponent("Payloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func payloadURL(for ruleID: UUID) throws -> URL {
+        try payloadsDirectory()
+            .appendingPathComponent("\(ruleID.uuidString).payload", isDirectory: false)
+    }
+
+    static func stagingDirectory() throws -> URL {
+        let dir = try rootURL().appendingPathComponent("Staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
 }
 
 enum KernelPatchService {
-    private static let maxFileBytes = 64 * 1024 * 1024
-
     // MARK: - Persistence
+
+    /// True when projects.json still embeds large replacement payloads inline
+    /// (legacy format). Callers can then migrate on a background queue.
+    static func hasLegacyLargeStore() -> Bool {
+        guard let url = try? KernelPatchPaths.projectsFileURL(),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? NSNumber else {
+            return false
+        }
+        return size.int64Value > 8 * 1024 * 1024
+    }
 
     static func loadProjects() -> [KernelPatchProject] {
         guard let url = try? KernelPatchPaths.projectsFileURL(),
-              let data = try? Data(contentsOf: url),
-              let projects = try? JSONDecoder().decode([KernelPatchProject].self, from: data)
-        else { return [] }
+              let data = try? Data(contentsOf: url) else {
+            return []
+        }
+        let decodedProjects: [KernelPatchProject]
+        do {
+            decodedProjects = try JSONDecoder().decode([KernelPatchProject].self, from: data)
+        } catch {
+            log("[kernel-patch] load projects decode failed bytes=\(data.count): \(error.localizedDescription)")
+            return []
+        }
+        var projects = decodedProjects
+        var migrated = false
+        for projectIndex in projects.indices {
+            for ruleIndex in projects[projectIndex].rules.indices {
+                let rule = projects[projectIndex].rules[ruleIndex]
+                guard rule.hasReplacement else { continue }
+                guard let payloadURL = try? KernelPatchPaths.payloadURL(for: rule.id) else { continue }
+                if !rule.replacementData.isEmpty {
+                    do {
+                        try rule.replacementData.write(to: payloadURL, options: [.atomic])
+                        projects[projectIndex].rules[ruleIndex].replacementData = Data()
+                        migrated = true
+                    } catch {
+                        log("[kernel-patch] failed to offload payload rule=\(rule.id.uuidString): \(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+        if migrated {
+            log("[kernel-patch] migrated inline rule payloads to Payloads directory")
+            _ = saveProjects(projects)
+        }
         return projects.sorted { $0.updatedAt > $1.updatedAt }
     }
 
@@ -156,14 +214,104 @@ enum KernelPatchService {
     static func saveProjects(_ projects: [KernelPatchProject]) -> Bool {
         guard let url = try? KernelPatchPaths.projectsFileURL() else { return false }
         do {
+            var referencedRuleIDs = Set<UUID>()
+            for project in projects {
+                for rule in project.rules {
+                    referencedRuleIDs.insert(rule.id)
+                    guard rule.hasReplacement else { continue }
+                    let payloadURL = try KernelPatchPaths.payloadURL(for: rule.id)
+                    let exists = FileManager.default.fileExists(atPath: payloadURL.path)
+                    if !rule.replacementData.isEmpty {
+                        try rule.replacementData.write(to: payloadURL, options: [.atomic])
+                    } else if !exists {
+                        // Rule explicitly carries a replacement filename; create
+                        // an empty payload only if nothing exists on disk yet.
+                        try Data().write(to: payloadURL, options: [.atomic])
+                    }
+                }
+            }
+            let lightweight = projects.map { project -> KernelPatchProject in
+                var copy = project
+                copy.rules = project.rules.map { rule -> PatchRule in
+                    var ruleCopy = rule
+                    ruleCopy.replacementData = Data()
+                    return ruleCopy
+                }
+                return copy
+            }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(projects).write(to: url, options: [.atomic])
+            let encoded = try encoder.encode(lightweight)
+            try encoded.write(to: url, options: [.atomic])
+            if let payloadsDir = try? KernelPatchPaths.payloadsDirectory(),
+               let files = try? FileManager.default.contentsOfDirectory(
+                   at: payloadsDir,
+                   includingPropertiesForKeys: nil
+               ) {
+                for file in files where file.pathExtension == "payload" {
+                    guard let uuid = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { continue }
+                    if !referencedRuleIDs.contains(uuid) {
+                        try? FileManager.default.removeItem(at: file)
+                    }
+                }
+            }
             return true
         } catch {
             log("[kernel-patch] save projects failed: \(error.localizedDescription)")
             return false
         }
+    }
+
+    static func payloadExists(for ruleID: UUID) -> Bool {
+        guard let url = try? KernelPatchPaths.payloadURL(for: ruleID) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    static func payloadSize(for ruleID: UUID) -> Int64? {
+        guard let url = try? KernelPatchPaths.payloadURL(for: ruleID),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? NSNumber else { return nil }
+        return size.int64Value
+    }
+
+    private static func ensurePayloadURL(for rule: PatchRule) -> URL? {
+        guard rule.hasReplacement else { return nil }
+        guard let url = try? KernelPatchPaths.payloadURL(for: rule.id) else { return nil }
+        let exists = FileManager.default.fileExists(atPath: url.path)
+        if !rule.replacementData.isEmpty {
+            do {
+                try rule.replacementData.write(to: url, options: [.atomic])
+            } catch {
+                log("[kernel-patch] failed to write payload rule=\(rule.id.uuidString): \(error.localizedDescription)")
+                return nil
+            }
+        } else if !exists {
+            return nil
+        }
+        return url
+    }
+
+    private static func fileSizeAndSHA256(at url: URL) -> (size: Int64, digest: String?, error: Int32) {
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            var hasher = SHA256()
+            var total: Int64 = 0
+            while true {
+                let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
+                if chunk.isEmpty { break }
+                hasher.update(data: chunk)
+                total += Int64(chunk.count)
+            }
+            return (total, hexDigest(hasher.finalize()), 0)
+        } catch {
+            let code = Int32((error as NSError).code)
+            return (0, nil, code == 0 ? EIO : code)
+        }
+    }
+
+    private static func hexDigest(_ digest: SHA256.Digest) -> String {
+        digest.map { String(format: "%02x", $0) }.joined()
     }
 
     static func loadReceipts() -> [KernelPatchReceipt] {
@@ -286,14 +434,17 @@ enum KernelPatchService {
             }
             resolvedRules.append(ResolvedRule(rule: rule, relativePath: relativePath, targetPath: target))
         }
+        log("[kernel-patch] apply start project=\(project.id.uuidString) bundle=\(bundleID) rules=\(resolvedRules.count) bundle_path=\(appPath)")
 
         struct PreparedRule {
             let rule: PatchRule
             let relativePath: String
             let targetPath: String
             let originalExisted: Bool
-            let originalData: Data?
             let backupFilename: String?
+            let payloadURL: URL
+            let payloadSize: Int64
+            let payloadDigest: String
         }
 
         let receiptID = UUID()
@@ -329,54 +480,64 @@ enum KernelPatchService {
                     return .failure(.targetIsDirectory(resolvedRule.relativePath))
                 }
             }
-            log("[kernel-patch] applying rule=\(resolvedRule.rule.id.uuidString) bundle=\(bundleID) relative=\(resolvedRule.relativePath) target=\(resolvedRule.targetPath) exists=\(targetInfo.exists) bytes=\(resolvedRule.rule.replacementData.count)")
-            let read = KRWAccessProvider.readFileForBrowser(
-                path: resolvedRule.targetPath,
-                maxBytes: maxFileBytes,
-                allowKernelRun: false
-            )
-            if read.error == 0 {
-                guard !read.truncated, let original = read.data else {
-                    try? FileManager.default.removeItem(at: backupDir)
-                    return .failure(.readFailed(resolvedRule.relativePath, EOVERFLOW))
-                }
+            guard let payloadURL = ensurePayloadURL(for: resolvedRule.rule) else {
+                try? FileManager.default.removeItem(at: backupDir)
+                log("[kernel-patch] missing payload rule=\(resolvedRule.rule.id.uuidString) relative=\(resolvedRule.relativePath)")
+                return .failure(.missingPayload(resolvedRule.relativePath))
+            }
+            let payloadInfo = fileSizeAndSHA256(at: payloadURL)
+            guard payloadInfo.error == 0, let payloadDigest = payloadInfo.digest else {
+                try? FileManager.default.removeItem(at: backupDir)
+                log("[kernel-patch] payload read failed rule=\(resolvedRule.rule.id.uuidString) relative=\(resolvedRule.relativePath) errno=\(payloadInfo.error)")
+                return .failure(.backupFailed("no se pudo leer el archivo de reemplazo de \(resolvedRule.relativePath)"))
+            }
+            log("[kernel-patch] applying rule=\(resolvedRule.rule.id.uuidString) bundle=\(bundleID) relative=\(resolvedRule.relativePath) target=\(resolvedRule.targetPath) exists=\(targetInfo.exists) bytes=\(payloadInfo.size)")
+
+            if targetInfo.exists {
                 let backupFilename = "\(resolvedRule.rule.id.uuidString).original"
-                do {
-                    try original.write(
-                        to: backupDir.appendingPathComponent(backupFilename),
-                        options: [.atomic]
-                    )
-                } catch {
+                let backupURL = backupDir.appendingPathComponent(backupFilename)
+                let copy = KRWAccessProvider.copyBundleFileToLocal(
+                    path: resolvedRule.targetPath,
+                    localURL: backupURL,
+                    allowKernelRun: false
+                )
+                guard copy.error == 0 else {
                     try? FileManager.default.removeItem(at: backupDir)
-                    return .failure(.backupFailed(resolvedRule.relativePath))
+                    log("[kernel-patch] backup failed rule=\(resolvedRule.rule.id.uuidString) relative=\(resolvedRule.relativePath) errno=\(copy.error) bytes=\(copy.bytes)")
+                    return .failure(.backupFailed("\(resolvedRule.relativePath) errno=\(copy.error)"))
                 }
+                log("[kernel-patch] backup ok rule=\(resolvedRule.rule.id.uuidString) relative=\(resolvedRule.relativePath) bytes=\(copy.bytes)")
                 prepared.append(PreparedRule(
                     rule: resolvedRule.rule,
                     relativePath: resolvedRule.relativePath,
                     targetPath: resolvedRule.targetPath,
                     originalExisted: true,
-                    originalData: original,
-                    backupFilename: backupFilename
+                    backupFilename: backupFilename,
+                    payloadURL: payloadURL,
+                    payloadSize: payloadInfo.size,
+                    payloadDigest: payloadDigest
                 ))
-            } else if read.error == ENOENT {
+            } else {
                 prepared.append(PreparedRule(
                     rule: resolvedRule.rule,
                     relativePath: resolvedRule.relativePath,
                     targetPath: resolvedRule.targetPath,
                     originalExisted: false,
-                    originalData: nil,
-                    backupFilename: nil
+                    backupFilename: nil,
+                    payloadURL: payloadURL,
+                    payloadSize: payloadInfo.size,
+                    payloadDigest: payloadDigest
                 ))
-            } else {
-                try? FileManager.default.removeItem(at: backupDir)
-                return .failure(.readFailed(resolvedRule.relativePath, read.error))
             }
         }
 
         func rollback(_ written: [PreparedRule]) {
             for item in written.reversed() {
-                if item.originalExisted, let original = item.originalData {
-                    _ = KRWAccessProvider.tryWritePatch(path: item.targetPath, data: original)
+                if item.originalExisted, let backupFilename = item.backupFilename {
+                    let backupURL = backupDir.appendingPathComponent(backupFilename)
+                    if !KRWAccessProvider.tryWritePatchFromFile(path: item.targetPath, sourceFileURL: backupURL) {
+                        log("[kernel-patch] rollback restore failed rule=\(item.rule.id.uuidString) relative=\(item.relativePath)")
+                    }
                 } else {
                     _ = KRWAccessProvider.tryDeleteBundleFile(path: item.targetPath)
                 }
@@ -387,30 +548,29 @@ enum KernelPatchService {
         var written: [PreparedRule] = []
         var targets: [KernelPatchTargetReceipt] = []
         for item in prepared {
-            let wrote = KRWAccessProvider.tryWritePatch(
+            let wrote = KRWAccessProvider.tryWritePatchFromFile(
                 path: item.targetPath,
-                data: item.rule.replacementData
+                sourceFileURL: item.payloadURL
             )
             guard wrote else {
-                rollback(written)
+                rollback(written + [item])
                 log("[kernel-patch] write failed rule=\(item.rule.id.uuidString) relative=\(item.relativePath) target=\(item.targetPath)")
                 return .failure(.writeFailed(item.relativePath))
             }
-            let verify = KRWAccessProvider.readFileForBrowser(
+            let verify = KRWAccessProvider.digestBundleFile(
                 path: item.targetPath,
-                maxBytes: max(item.rule.replacementData.count + 1, 1024),
                 allowKernelRun: false
             )
             let verified = verify.error == 0
-                && !verify.truncated
-                && verify.data == item.rule.replacementData
+                && verify.size == item.payloadSize
+                && verify.digest == item.payloadDigest
             guard verified else {
                 // Include this rule in the rollback set before restoring it.
-                written.append(item)
-                rollback(written)
-                log("[kernel-patch] verify failed rule=\(item.rule.id.uuidString) relative=\(item.relativePath) errno=\(verify.error) truncated=\(verify.truncated)")
+                rollback(written + [item])
+                log("[kernel-patch] verify failed rule=\(item.rule.id.uuidString) relative=\(item.relativePath) errno=\(verify.error) size=\(verify.size) expected=\(item.payloadSize) digest=\(verify.digest ?? "nil") expected_digest=\(item.payloadDigest)")
                 return .failure(.writeFailed(item.relativePath))
             }
+            log("[kernel-patch] verified rule=\(item.rule.id.uuidString) relative=\(item.relativePath) bytes=\(verify.size)")
             written.append(item)
             targets.append(KernelPatchTargetReceipt(
                 ruleID: item.rule.id,
@@ -419,7 +579,7 @@ enum KernelPatchService {
                 targetPath: item.targetPath,
                 originalExisted: item.originalExisted,
                 backupFilename: item.backupFilename,
-                replacementDigest: sha256Hex(item.rule.replacementData)
+                replacementDigest: item.payloadDigest
             ))
         }
 
@@ -475,14 +635,27 @@ enum KernelPatchService {
                 continue
             }
             if target.originalExisted {
-                guard let backupFilename = target.backupFilename,
-                      let original = try? Data(
-                          contentsOf: backupDir.appendingPathComponent(backupFilename)
-                      ) else {
+                guard let backupFilename = target.backupFilename else {
                     failed.append(target.relativePath)
                     continue
                 }
-                if !KRWAccessProvider.tryWritePatch(path: targetPath, data: original) {
+                let backupURL = backupDir.appendingPathComponent(backupFilename)
+                let backupInfo = fileSizeAndSHA256(at: backupURL)
+                guard backupInfo.error == 0, let backupDigest = backupInfo.digest else {
+                    failed.append(target.relativePath)
+                    continue
+                }
+                if !KRWAccessProvider.tryWritePatchFromFile(path: targetPath, sourceFileURL: backupURL) {
+                    log("[kernel-patch] restore write failed relative=\(target.relativePath) target=\(targetPath)")
+                    failed.append(target.relativePath)
+                    continue
+                }
+                let verify = KRWAccessProvider.digestBundleFile(
+                    path: targetPath,
+                    allowKernelRun: false
+                )
+                if verify.error != 0 || verify.size != backupInfo.size || verify.digest != backupDigest {
+                    log("[kernel-patch] restore verify failed relative=\(target.relativePath) errno=\(verify.error) size=\(verify.size) expected=\(backupInfo.size)")
                     failed.append(target.relativePath)
                 }
             } else {
@@ -555,23 +728,37 @@ enum KernelPatchService {
         return canonical
     }
 
-    private static func sha256Hex(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    }
 }
 
 final class KernelPatchStore: ObservableObject {
     @Published private(set) var projects: [KernelPatchProject] = []
     @Published private(set) var receipts: [KernelPatchReceipt] = []
     @Published private(set) var isBusy = false
+    @Published private(set) var isLoading = false
 
     init() {
         reload()
     }
 
     func reload() {
-        projects = KernelPatchService.loadProjects()
-        receipts = KernelPatchService.loadReceipts()
+        guard !isLoading else { return }
+        if KernelPatchService.hasLegacyLargeStore() {
+            isLoading = true
+            log("[kernel-patch] migrating large legacy project store in background")
+            DispatchQueue.global(qos: .userInitiated).async {
+                let loadedProjects = KernelPatchService.loadProjects()
+                let loadedReceipts = KernelPatchService.loadReceipts()
+                DispatchQueue.main.async {
+                    self.projects = loadedProjects
+                    self.receipts = loadedReceipts
+                    self.isLoading = false
+                    log("[kernel-patch] legacy store migration finished projects=\(loadedProjects.count) receipts=\(loadedReceipts.count)")
+                }
+            }
+        } else {
+            projects = KernelPatchService.loadProjects()
+            receipts = KernelPatchService.loadReceipts()
+        }
     }
 
     func latestReceipt(projectID: UUID) -> KernelPatchReceipt? {

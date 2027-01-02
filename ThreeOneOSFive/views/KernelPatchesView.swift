@@ -115,6 +115,13 @@ struct KernelPatchesView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            if store.isLoading {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Cargando proyectos…")
+                        .foregroundStyle(.secondary)
+                }
+            }
             if supported && !kernelActive {
                 Button {
                     activateKernel()
@@ -242,13 +249,13 @@ struct KernelPatchesView: View {
                     Label("Importar .3105", systemImage: "square.and.arrow.down")
                 }
             } label: {
-                if store.isBusy || isWorking {
+                if store.isBusy || store.isLoading || isWorking {
                     ProgressView()
                 } else {
                     Image(systemName: "plus")
                 }
             }
-            .disabled(store.isBusy || isWorking)
+            .disabled(store.isBusy || store.isLoading || isWorking)
         }
     }
 
@@ -278,7 +285,7 @@ struct KernelPatchesView: View {
             Divider()
             Button(action: handlePrimaryAction) {
                 HStack(spacing: 10) {
-                    if isWorking || store.isBusy {
+                    if isWorking || store.isBusy || store.isLoading {
                         ProgressView().tint(.white)
                     }
                     Text(primaryButtonTitle)
@@ -294,8 +301,8 @@ struct KernelPatchesView: View {
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 12)
-            .disabled(isWorking || store.isBusy || !canRunPrimaryAction)
-            .opacity((isWorking || store.isBusy || !canRunPrimaryAction) ? 0.55 : 1)
+            .disabled(isWorking || store.isBusy || store.isLoading || !canRunPrimaryAction)
+            .opacity((isWorking || store.isBusy || store.isLoading || !canRunPrimaryAction) ? 0.55 : 1)
         }
         .background(.ultraThinMaterial)
     }
@@ -338,7 +345,7 @@ struct KernelPatchesView: View {
 
     private func handlePrimaryAction() {
         let projects = selectedProjects
-        guard !projects.isEmpty, !isWorking, !store.isBusy else { return }
+        guard !projects.isEmpty, !isWorking, !store.isBusy, !store.isLoading else { return }
         switch batchAction {
         case .apply:
             applyProjects(projects)
@@ -554,7 +561,7 @@ struct KernelPatchEditorView: View {
                     if !trimmedBundle.isEmpty {
                         normalized.bundleID = trimmedBundle
                     }
-                    if let index = rules.firstIndex(where: { $0.id == normalized.id }) {
+                    if let index = rules.firstIndex(where: { $0.id == context.rule.id }) {
                         rules[index] = normalized
                     } else {
                         rules.append(normalized)
@@ -959,9 +966,13 @@ private struct KernelRuleEditorView: View {
     let originalRule: PatchRule?
     let onSave: (PatchRule) -> Void
 
+    @State private var ruleID: UUID
     @State private var relativePath: String
     @State private var replacementFilename: String
-    @State private var replacementData: Data
+    @State private var replacementSize: Int64
+    @State private var hasReplacementFile: Bool
+    @State private var stagedPayloadURL: URL?
+    @State private var didSave = false
     @State private var showFileImporter = false
     @State private var isImporting = false
     @State private var showBundleBrowser = false
@@ -975,9 +986,19 @@ private struct KernelRuleEditorView: View {
         self.bundleID = bundleID
         self.originalRule = originalRule
         self.onSave = onSave
+        let ruleID = originalRule?.id ?? UUID()
+        _ruleID = State(initialValue: ruleID)
         _relativePath = State(initialValue: originalRule?.relativePath ?? "")
         _replacementFilename = State(initialValue: originalRule?.replacementFilename ?? "")
-        _replacementData = State(initialValue: originalRule?.replacementData ?? Data())
+        _replacementSize = State(
+            initialValue: KernelPatchService.payloadSize(for: ruleID)
+                ?? Int64(originalRule?.replacementData.count ?? 0)
+        )
+        let hasFile = originalRule.map { rule in
+            rule.hasReplacement
+                && (KernelPatchService.payloadExists(for: rule.id) || !rule.replacementData.isEmpty)
+        } ?? false
+        _hasReplacementFile = State(initialValue: hasFile)
     }
 
     var body: some View {
@@ -1045,7 +1066,7 @@ private struct KernelRuleEditorView: View {
                         LabeledContent(
                             "Tamaño",
                             value: ByteCountFormatter.string(
-                                fromByteCount: Int64(replacementData.count),
+                                fromByteCount: replacementSize,
                                 countStyle: .file
                             )
                         )
@@ -1089,6 +1110,12 @@ private struct KernelRuleEditorView: View {
                     validationMessage = nil
                 }
             }
+            .onDisappear {
+                if !didSave, let staged = stagedPayloadURL {
+                    try? FileManager.default.removeItem(at: staged)
+                    stagedPayloadURL = nil
+                }
+            }
         }
     }
 
@@ -1108,15 +1135,34 @@ private struct KernelRuleEditorView: View {
                       values.isRegularFile == true else {
                     throw PatchPackageError.invalidProject
                 }
-                let importedData = try Data(contentsOf: url, options: .mappedIfSafe)
+                let stagingDir = try KernelPatchPaths.stagingDirectory()
+                let stagedURL = stagingDir.appendingPathComponent(
+                    "\(UUID().uuidString).staged",
+                    isDirectory: false
+                )
+                try? FileManager.default.removeItem(at: stagedURL)
+                try FileManager.default.copyItem(at: url, to: stagedURL)
+                let attrs = try FileManager.default.attributesOfItem(atPath: stagedURL.path)
+                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
                 DispatchQueue.main.async {
-                    replacementData = importedData
+                    if let previous = stagedPayloadURL {
+                        try? FileManager.default.removeItem(at: previous)
+                    }
+                    // Picking a new file for an existing rule gets a fresh rule
+                    // ID so the committed payload is never overwritten until the
+                    // project itself is saved.
+                    if hasReplacementFile || KernelPatchService.payloadExists(for: ruleID) {
+                        ruleID = UUID()
+                    }
+                    stagedPayloadURL = stagedURL
+                    replacementSize = size
                     replacementFilename = url.lastPathComponent
+                    hasReplacementFile = true
                     isImporting = false
                 }
             } catch {
                 DispatchQueue.main.async {
-                    validationMessage = "No se pudo leer el archivo de reemplazo."
+                    validationMessage = "No se pudo copiar el archivo de reemplazo."
                     isImporting = false
                 }
             }
@@ -1128,16 +1174,39 @@ private struct KernelRuleEditorView: View {
             validationMessage = "Ruta relativa inválida. Ejemplo: Data/archivo.bin (sin incluir .app)."
             return
         }
-        guard !replacementFilename.isEmpty else {
+        guard hasReplacementFile, !replacementFilename.isEmpty else {
             validationMessage = "Elige un archivo de reemplazo."
             return
         }
+        do {
+            let payloadURL = try KernelPatchPaths.payloadURL(for: ruleID)
+            if let staged = stagedPayloadURL {
+                if FileManager.default.fileExists(atPath: payloadURL.path) {
+                    _ = try FileManager.default.replaceItemAt(payloadURL, withItemAt: staged)
+                } else {
+                    try FileManager.default.moveItem(at: staged, to: payloadURL)
+                }
+                stagedPayloadURL = nil
+            } else if !FileManager.default.fileExists(atPath: payloadURL.path) {
+                if let inline = originalRule?.replacementData, !inline.isEmpty {
+                    try inline.write(to: payloadURL, options: [.atomic])
+                } else {
+                    validationMessage = "Falta el archivo de reemplazo en disco. Vuelve a elegirlo."
+                    return
+                }
+            }
+        } catch {
+            validationMessage = "No se pudo guardar el archivo de reemplazo."
+            log("[kernel-patch] stage payload failed rule=\(ruleID.uuidString): \(error.localizedDescription)")
+            return
+        }
+        didSave = true
         onSave(PatchRule(
-            id: originalRule?.id ?? UUID(),
+            id: ruleID,
             bundleID: bundleID,
             relativePath: canonicalPath,
             replacementFilename: replacementFilename,
-            replacementData: replacementData
+            replacementData: Data()
         ))
         dismiss()
     }
