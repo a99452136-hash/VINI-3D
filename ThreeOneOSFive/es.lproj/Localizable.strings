@@ -78,6 +78,7 @@
 "tab.files" = "Archivos";
 "tab.patches" = "Parches";
 "tab.bundle" = "Bundle";
+"tab.kernel" = "Kernel";
 "tab.cleaner" = "Limpiador";
 
 "cleaner.title" = "Limpiador";

@@ -154,6 +154,8 @@
 		3105TM74 /* zero_s9_template.hwx in Resources */ = {isa = PBXBuildFile; fileRef = 3105TM34 /* zero_s9_template.hwx */; };
 		3105TM91 /* KRWAccessProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105TM90 /* KRWAccessProvider.swift */; };
 		3105KB02 /* BundleKernelBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105KB01 /* BundleKernelBrowserView.swift */; };
+		3105KP02 /* KernelPatchSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105KP01 /* KernelPatchSystem.swift */; };
+		3105KP04 /* KernelPatchesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105KP03 /* KernelPatchesView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -370,6 +372,8 @@
 		3105TM34 /* zero_s9_template.hwx */ = {isa = PBXFileReference; lastKnownFileType = file; path = "resources/zero_s9_template.hwx"; sourceTree = "<group>"; };
 		3105TM90 /* KRWAccessProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KRWAccessProvider.swift; sourceTree = "<group>"; };
 		3105KB01 /* BundleKernelBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BundleKernelBrowserView.swift; sourceTree = "<group>"; };
+		3105KP01 /* KernelPatchSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KernelPatchSystem.swift; sourceTree = "<group>"; };
+		3105KP03 /* KernelPatchesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KernelPatchesView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -457,6 +461,7 @@
 				3105I101 /* FilesTabSwitcherView.swift */,
 				3105B121 /* PatchProjectsView.swift */,
 				3105KB01 /* BundleKernelBrowserView.swift */,
+				3105KP03 /* KernelPatchesView.swift */,
 				3105B131 /* WardrobeModView.swift */,
 				3105B122 /* PatchProjectEditorView.swift */,
 				3105C102 /* FolderPatchSelectionView.swift */,
@@ -505,6 +510,7 @@
 				3105A107 /* AppIconHelper.h */,
 				3105A202 /* KernelExploit.swift */,
 				3105TM90 /* KRWAccessProvider.swift */,
+				3105KP01 /* KernelPatchSystem.swift */,
 				3105J201 /* AntiDetection.m */,
 				3105J202 /* DisplayIdentity.h */,
 				3105J203 /* DisplayIdentity.m */,
@@ -899,6 +905,8 @@
 				3105TM62 /* kpf.c in Sources */,
 				3105TM91 /* KRWAccessProvider.swift in Sources */,
 				3105KB02 /* BundleKernelBrowserView.swift in Sources */,
+				3105KP02 /* KernelPatchSystem.swift in Sources */,
+				3105KP04 /* KernelPatchesView.swift in Sources */,
 );
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -111,6 +111,8 @@ struct ContentView: View {
             PatchProjectsView()
         case .bundle:
             BundleKernelBrowserView()
+        case .kernel:
+            KernelPatchesView()
         case .wardrobeMod:
             WardrobeModView()
         case .messages:
@@ -173,6 +175,7 @@ private extension AppSection {
         case .files: return "tab.files"
         case .patches: return "tab.patches"
         case .bundle: return "tab.bundle"
+        case .kernel: return "tab.kernel"
         case .wardrobeMod: return "tab.wardrobe_mod"
         case .messages: return "tab.messages"
         case .config: return "tab.config"
@@ -185,6 +188,7 @@ private extension AppSection {
         case .files: return "folder.fill"
         case .patches: return "shippingbox.fill"
         case .bundle: return "externaldrive.fill"
+        case .kernel: return "cpu"
         case .wardrobeMod: return "tshirt.fill"
         case .messages: return "bubble.left.fill"
         case .config: return "gearshape.fill"

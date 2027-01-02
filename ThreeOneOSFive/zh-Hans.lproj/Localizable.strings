@@ -77,6 +77,7 @@
 "tab.files" = "文件";
 "tab.patches" = "补丁";
 "tab.bundle" = "Bundle";
+"tab.kernel" = "Kernel";
 "tab.cleaner" = "清理";
 
 "cleaner.title" = "清理";

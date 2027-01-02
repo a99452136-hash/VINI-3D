@@ -187,6 +187,67 @@ enum KRWAccessProvider {
         }
     }
 
+    /// Deletes a file inside an app bundle using the Terminus bundle window.
+    /// Used to roll back newly-created patch targets. The window is always
+    /// closed before returning.
+    static func tryDeleteBundleFile(path: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let target = ContainerDiscoveryMerger.canonicalPath(path)
+        guard target.hasPrefix("/private/var/containers/Bundle/") else {
+            log("[kernel] bundle delete rejected: path outside bundle root: \(target)")
+            return false
+        }
+        guard canUseSandboxLocked(allowKernelRun: true) else {
+            log("[kernel] bundle delete skipped: sandbox escape unavailable")
+            return false
+        }
+        if access(target, F_OK) != 0 && errno == ENOENT {
+            return true
+        }
+        installWindowHooksIfNeeded()
+
+        let parent = (target as NSString).deletingLastPathComponent
+        var ownershipTargets: [String] = []
+        for candidate in [target, parent] where !candidate.isEmpty {
+            var info = stat()
+            if lstat(candidate, &info) == 0, info.st_uid != getuid() {
+                ownershipTargets.append(candidate)
+            }
+        }
+        if !ownershipTargets.isEmpty {
+            let changed = terminus_take_ownership(ownershipTargets)
+            if changed < 0 {
+                let reason = cString(terminus_ownership_error())
+                log("[kernel] bundle delete ownership failed for \(target): \(reason.isEmpty ? "unknown" : reason)")
+                return false
+            }
+        }
+
+        let opened = terminus_bundle_window(1)
+        guard opened == 1 || terminus_bundle_window_is_open() != 0 else {
+            let reason = cString(terminus_ownership_error())
+            log("[kernel] bundle delete window open failed: \(reason.isEmpty ? "unknown" : reason)")
+            return false
+        }
+        defer {
+            if terminus_bundle_window_is_open() != 0 {
+                let closed = terminus_bundle_window(0)
+                if closed != 1 && terminus_bundle_window_is_open() != 0 {
+                    log("[kernel] WARNING: bundle window did not close")
+                }
+            }
+        }
+
+        if unlink(target) == 0 || errno == ENOENT {
+            log("[kernel] bundle delete ok path=\(target)")
+            return true
+        }
+        let code = errno
+        log("[kernel] bundle delete failed path=\(target) errno=\(code)")
+        return false
+    }
+
     // MARK: - Diagnostics probe ("Probar descubrimiento")
 
     /// Runs the explicit kernel diagnostic: consumes cached tokens when they
@@ -357,6 +418,22 @@ enum KRWAccessProvider {
             log("[kernel][tail] \(line)")
         }
         return (false, "rc=\(rc) status=\(status.isEmpty ? "none" : status) outside_write=\(writeOK ? "ok" : "fail")")
+    }
+
+    /// Resolves an installed app's .app path strictly through the kernel
+    /// bundle scan (never LaunchServices/userland WQ).
+    static func resolveBundlePathWithKernel(
+        bundleID: String,
+        allowKernelRun: Bool = false
+    ) -> (path: String?, error: Int32) {
+        let result = listInstalledBundles(allowKernelRun: allowKernelRun)
+        if let match = result.apps.first(where: { $0.bundleID == bundleID }) {
+            return (match.appPath, 0)
+        }
+        if result.error != 0 {
+            return (nil, result.error)
+        }
+        return (nil, ENOENT)
     }
 
     /// Lists installed app bundles by reading Info.plist through the
