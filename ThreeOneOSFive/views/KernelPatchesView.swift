@@ -451,6 +451,7 @@ struct KernelPatchEditorView: View {
     @State private var bundleID: String
     @State private var rules: [PatchRule]
     @State private var ruleEditor: KernelRuleEditorContext?
+    @State private var showBundlePicker = false
     @State private var validationMessage: String?
 
     init(existingProject: KernelPatchProject?, onSave: @escaping (KernelPatchProject) -> Void) {
@@ -474,10 +475,15 @@ struct KernelPatchEditorView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.body.monospaced())
+                    Button {
+                        showBundlePicker = true
+                    } label: {
+                        Label("Elegir app instalada…", systemImage: "square.grid.2x2")
+                    }
                 } header: {
                     Text("Bundle objetivo")
                 } footer: {
-                    Text("Las rutas de las reglas son relativas a la raíz del .app (por ejemplo Info.plist, Assets.car, Frameworks/...).")
+                    Text("Las rutas de las reglas son relativas a la raíz del .app y deben apuntar a un archivo (p. ej. Info.plist, Frameworks/..., Data/archivo). No incluyas el nombre de la app (.app).")
                 }
 
                 Section {
@@ -506,14 +512,7 @@ struct KernelPatchEditorView: View {
                     .onDelete { rules.remove(atOffsets: $0) }
 
                     Button {
-                        let trimmedBundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let template = PatchRule(
-                            bundleID: trimmedBundle,
-                            relativePath: "",
-                            replacementFilename: "",
-                            replacementData: Data()
-                        )
-                        ruleEditor = KernelRuleEditorContext(rule: template)
+                        addRuleTapped()
                     } label: {
                         Label("Añadir regla", systemImage: "plus.circle.fill")
                     }
@@ -538,10 +537,20 @@ struct KernelPatchEditorView: View {
                     Button("Guardar", action: save)
                 }
             }
+            .sheet(isPresented: $showBundlePicker) {
+                KernelBundlePickerView { app in
+                    bundleID = app.bundleID
+                    validationMessage = nil
+                }
+            }
             .sheet(item: $ruleEditor) { context in
-                PatchRuleEditorView(rule: context.rule) { savedRule in
+                let trimmedBundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let effectiveBundle = trimmedBundle.isEmpty ? context.rule.bundleID : trimmedBundle
+                KernelRuleEditorView(
+                    bundleID: effectiveBundle,
+                    originalRule: context.rule
+                ) { savedRule in
                     var normalized = savedRule
-                    let trimmedBundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmedBundle.isEmpty {
                         normalized.bundleID = trimmedBundle
                     }
@@ -550,9 +559,35 @@ struct KernelPatchEditorView: View {
                     } else {
                         rules.append(normalized)
                     }
+                    validationMessage = nil
                 }
             }
         }
+    }
+
+    private func addRuleTapped() {
+        let trimmedBundle = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBundle.isEmpty else {
+            validationMessage = "Introduce o elige un bundle ID antes de añadir reglas"
+            return
+        }
+        do {
+            let canonical = try PatchPathValidator.canonicalBundleIdentifier(trimmedBundle)
+            guard canonical == trimmedBundle else {
+                throw PatchPackageError.invalidBundleIdentifier
+            }
+        } catch {
+            validationMessage = "Bundle ID inválido"
+            return
+        }
+        validationMessage = nil
+        let template = PatchRule(
+            bundleID: trimmedBundle,
+            relativePath: "",
+            replacementFilename: "",
+            replacementData: Data()
+        )
+        ruleEditor = KernelRuleEditorContext(rule: template)
     }
 
     private func save() {
@@ -578,24 +613,22 @@ struct KernelPatchEditorView: View {
         var seen = Set<String>()
         var normalizedRules: [PatchRule] = []
         for rule in rules {
-            do {
-                let canonicalPath = try PatchPathValidator.canonicalRelativePath(rule.relativePath)
-                guard canonicalPath == rule.relativePath else {
-                    throw PatchPackageError.unsafeTargetPath
-                }
-                guard rule.hasReplacement else {
-                    throw PatchPackageError.invalidProject
-                }
-                guard seen.insert(canonicalPath).inserted else {
-                    throw PatchPackageError.duplicateTarget
-                }
-                var normalized = rule
-                normalized.bundleID = canonicalBundle
-                normalizedRules.append(normalized)
-            } catch {
-                validationMessage = "Regla inválida o duplicada: \(rule.relativePath)"
+            guard let canonicalPath = KernelPatchService.normalizedRelativePathForEditing(rule.relativePath) else {
+                validationMessage = "Ruta relativa inválida: \(rule.relativePath)"
                 return
             }
+            guard rule.hasReplacement else {
+                validationMessage = "Falta el archivo de reemplazo para: \(canonicalPath)"
+                return
+            }
+            guard seen.insert(canonicalPath).inserted else {
+                validationMessage = "Ruta duplicada: \(canonicalPath)"
+                return
+            }
+            var normalized = rule
+            normalized.bundleID = canonicalBundle
+            normalized.relativePath = canonicalPath
+            normalizedRules.append(normalized)
         }
         let project = KernelPatchProject(
             id: existingProject?.id ?? UUID(),
@@ -606,6 +639,506 @@ struct KernelPatchEditorView: View {
             rules: normalizedRules
         )
         onSave(project)
+        dismiss()
+    }
+}
+
+// MARK: - Kernel bundle pickers / rule editor
+
+private struct KernelBundlePickerView: View {
+    @Environment(\.dismiss) private var dismiss
+    let onPick: (KernelBundleApp) -> Void
+
+    @State private var apps: [KernelBundleApp] = []
+    @State private var isLoading = true
+    @State private var hasLoaded = false
+    @State private var errorText: String?
+    @State private var query = ""
+
+    private var filteredApps: [KernelBundleApp] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return apps }
+        return apps.filter {
+            $0.displayName.localizedCaseInsensitiveContains(trimmed)
+                || $0.bundleID.localizedCaseInsensitiveContains(trimmed)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if isLoading {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Leyendo apps mediante kernel…")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let errorText {
+                    Text(errorText)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                ForEach(filteredApps) { app in
+                    Button {
+                        onPick(app)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "square.stack.3d.up.fill")
+                                .foregroundStyle(AppTheme.accent)
+                                .frame(width: 24)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(app.displayName)
+                                    .font(.headline)
+                                    .foregroundColor(.primary)
+                                Text(app.bundleID)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                Text("v\(app.version) · \(app.appPath)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("Apps instaladas")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Buscar app")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancelar") { dismiss() }
+                }
+            }
+            .onAppear {
+                guard !hasLoaded else { return }
+                hasLoaded = true
+                load()
+            }
+        }
+    }
+
+    private func load() {
+        isLoading = true
+        errorText = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = KRWAccessProvider.listInstalledBundles(allowKernelRun: false)
+            DispatchQueue.main.async {
+                isLoading = false
+                apps = result.apps
+                if result.error != 0 && result.apps.isEmpty {
+                    if result.error == EACCES {
+                        errorText = "Kernel inactivo: activa Terminus en la pestaña Kernel."
+                    } else {
+                        errorText = "No se pudieron listar apps mediante kernel (errno=\(result.error))."
+                    }
+                } else if result.apps.isEmpty {
+                    errorText = "No se encontraron bundles .app."
+                }
+            }
+        }
+    }
+}
+
+private struct KernelBundleFilePickerView: View {
+    @Environment(\.dismiss) private var dismiss
+    let bundleID: String
+    let onPick: (String) -> Void
+
+    @State private var appPath: String?
+    @State private var currentPath: String?
+    @State private var entries: [KernelDirectoryEntry] = []
+    @State private var isLoading = true
+    @State private var errorText: String?
+
+    private var appFolderName: String {
+        guard let appPath else { return bundleID }
+        return (appPath as NSString).lastPathComponent
+    }
+
+    private var relativeCurrentPath: String {
+        guard let appPath, let currentPath, currentPath.hasPrefix(appPath) else { return "" }
+        if currentPath == appPath { return "" }
+        return String(currentPath.dropFirst(appPath.count + 1))
+    }
+
+    private var canGoUp: Bool {
+        guard let appPath, let currentPath else { return false }
+        return currentPath != appPath && currentPath.hasPrefix(appPath + "/")
+    }
+
+    private var navigationTitleText: String {
+        if let currentPath {
+            return (currentPath as NSString).lastPathComponent
+        }
+        return "Elegir archivo"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if isLoading {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("Leyendo bundle mediante kernel…")
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let errorText, entries.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.largeTitle)
+                            .foregroundStyle(.orange)
+                        Text(errorText)
+                            .font(.callout)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
+                        Text(bundleID)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List {
+                        Section {
+                            ForEach(entries) { entry in
+                                Button {
+                                    tap(entry)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: entry.isDirectory ? "folder.fill" : "doc.text")
+                                            .foregroundStyle(entry.isDirectory ? AppTheme.accent : .secondary)
+                                            .frame(width: 22)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(entry.name)
+                                                .font(.body.monospaced())
+                                                .foregroundColor(.primary)
+                                                .lineLimit(1)
+                                            Text(entry.isDirectory ? "Carpeta" : "\(entry.size) bytes")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer(minLength: 4)
+                                        if entry.isDirectory {
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        } header: {
+                            Text(relativeCurrentPath.isEmpty ? "Raíz de \(appFolderName)" : relativeCurrentPath)
+                        } footer: {
+                            Text("Toca una carpeta para entrar y un archivo para elegirlo como destino del parche.")
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                }
+            }
+            .navigationTitle(navigationTitleText)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if canGoUp {
+                        Button {
+                            goUp()
+                        } label: {
+                            Label("Atrás", systemImage: "chevron.left")
+                        }
+                    }
+                }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancelar") { dismiss() }
+                }
+            }
+            .onAppear {
+                if appPath == nil {
+                    loadInitial()
+                }
+            }
+        }
+    }
+
+    private func loadInitial() {
+        isLoading = true
+        errorText = nil
+        let targetBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !targetBundleID.isEmpty else {
+            isLoading = false
+            errorText = "Bundle ID vacío."
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let resolved = KRWAccessProvider.resolveBundlePathWithKernel(
+                bundleID: targetBundleID,
+                allowKernelRun: false
+            )
+            guard let resolvedPath = resolved.path else {
+                DispatchQueue.main.async {
+                    isLoading = false
+                    if resolved.error == EACCES {
+                        errorText = "Kernel inactivo: activa Terminus en la pestaña Kernel."
+                    } else {
+                        errorText = "No se encontró el bundle \(targetBundleID) (errno=\(resolved.error))."
+                    }
+                }
+                return
+            }
+            let canonical = ContainerDiscoveryMerger.canonicalPath(resolvedPath)
+            let result = KRWAccessProvider.listDirectory(path: canonical, allowKernelRun: false)
+            DispatchQueue.main.async {
+                isLoading = false
+                appPath = canonical
+                currentPath = canonical
+                entries = result.entries.filter { !$0.isSymbolicLink }
+                if result.error != 0 {
+                    errorText = "No se pudo leer el bundle (errno=\(result.error))."
+                }
+            }
+        }
+    }
+
+    private func loadDirectory(_ path: String) {
+        isLoading = true
+        errorText = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = KRWAccessProvider.listDirectory(path: path, allowKernelRun: false)
+            DispatchQueue.main.async {
+                isLoading = false
+                currentPath = path
+                entries = result.entries.filter { !$0.isSymbolicLink }
+                if result.error != 0 {
+                    errorText = "No se pudo leer la carpeta (errno=\(result.error))."
+                }
+            }
+        }
+    }
+
+    private func tap(_ entry: KernelDirectoryEntry) {
+        if entry.isDirectory {
+            loadDirectory(entry.path)
+            return
+        }
+        guard let appPath else {
+            errorText = "Ruta del bundle desconocida."
+            return
+        }
+        let prefix = appPath + "/"
+        guard entry.path.hasPrefix(prefix) else {
+            errorText = "El archivo está fuera del bundle."
+            return
+        }
+        onPick(String(entry.path.dropFirst(prefix.count)))
+        dismiss()
+    }
+
+    private func goUp() {
+        guard let appPath, let currentPath else { return }
+        let parent = (currentPath as NSString).deletingLastPathComponent
+        guard parent == appPath || parent.hasPrefix(appPath + "/") else { return }
+        loadDirectory(parent)
+    }
+}
+
+private struct KernelRuleEditorView: View {
+    @Environment(\.dismiss) private var dismiss
+    let bundleID: String
+    let originalRule: PatchRule?
+    let onSave: (PatchRule) -> Void
+
+    @State private var relativePath: String
+    @State private var replacementFilename: String
+    @State private var replacementData: Data
+    @State private var showFileImporter = false
+    @State private var isImporting = false
+    @State private var showBundleBrowser = false
+    @State private var validationMessage: String?
+
+    init(
+        bundleID: String,
+        originalRule: PatchRule?,
+        onSave: @escaping (PatchRule) -> Void
+    ) {
+        self.bundleID = bundleID
+        self.originalRule = originalRule
+        self.onSave = onSave
+        _relativePath = State(initialValue: originalRule?.relativePath ?? "")
+        _replacementFilename = State(initialValue: originalRule?.replacementFilename ?? "")
+        _replacementData = State(initialValue: originalRule?.replacementData ?? Data())
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack {
+                        Text("Bundle")
+                        Spacer()
+                        Text(bundleID)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    TextField("Data/archivo (sin incluir .app)", text: $relativePath)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.body.monospaced())
+                    Button {
+                        showBundleBrowser = true
+                    } label: {
+                        Label("Examinar archivos del bundle…", systemImage: "folder")
+                    }
+                } header: {
+                    Text("Destino dentro del .app")
+                } footer: {
+                    Text("La ruta es relativa a la raíz del .app y debe apuntar a un archivo (no a una carpeta). No incluyas el nombre de la app (.app).")
+                }
+
+                Section("Archivo de reemplazo") {
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: replacementFilename.isEmpty ? "doc.badge.plus" : "doc.fill")
+                                .foregroundStyle(AppTheme.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(replacementFilename.isEmpty ? "Elegir archivo" : replacementFilename)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(replacementFilename.isEmpty
+                                     ? "Obligatorio para la regla"
+                                     : "Toca para cambiar el archivo")
+                                    .font(.caption)
+                                    .foregroundStyle(replacementFilename.isEmpty ? Color.orange : Color.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .disabled(isImporting)
+                    if isImporting {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Leyendo archivo…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if !replacementFilename.isEmpty {
+                        LabeledContent(
+                            "Tamaño",
+                            value: ByteCountFormatter.string(
+                                fromByteCount: Int64(replacementData.count),
+                                countStyle: .file
+                            )
+                        )
+                    }
+                }
+
+                if let validationMessage {
+                    Section {
+                        Label(validationMessage, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle(originalRule == nil ? "Añadir regla kernel" : "Editar regla kernel")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancelar") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Guardar", action: save)
+                        .disabled(isImporting)
+                }
+            }
+            .sheet(isPresented: $showFileImporter) {
+                FileDocumentPicker(
+                    allowsMultipleSelection: false,
+                    onSelection: { result in
+                        showFileImporter = false
+                        importFile(result)
+                    },
+                    onCancel: {
+                        showFileImporter = false
+                    }
+                )
+                .ignoresSafeArea()
+            }
+            .sheet(isPresented: $showBundleBrowser) {
+                KernelBundleFilePickerView(bundleID: bundleID) { pickedPath in
+                    relativePath = pickedPath
+                    validationMessage = nil
+                }
+            }
+        }
+    }
+
+    private func importFile(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let url = urls.first else { return }
+        isImporting = true
+        validationMessage = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let hasAccess = url.startAccessingSecurityScopedResource()
+            defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let values = try url.resourceValues(
+                    forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
+                )
+                guard values.isDirectory != true,
+                      values.isSymbolicLink != true,
+                      values.isRegularFile == true else {
+                    throw PatchPackageError.invalidProject
+                }
+                let importedData = try Data(contentsOf: url, options: .mappedIfSafe)
+                DispatchQueue.main.async {
+                    replacementData = importedData
+                    replacementFilename = url.lastPathComponent
+                    isImporting = false
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    validationMessage = "No se pudo leer el archivo de reemplazo."
+                    isImporting = false
+                }
+            }
+        }
+    }
+
+    private func save() {
+        guard let canonicalPath = KernelPatchService.normalizedRelativePathForEditing(relativePath) else {
+            validationMessage = "Ruta relativa inválida. Ejemplo: Data/archivo.bin (sin incluir .app)."
+            return
+        }
+        guard !replacementFilename.isEmpty else {
+            validationMessage = "Elige un archivo de reemplazo."
+            return
+        }
+        onSave(PatchRule(
+            id: originalRule?.id ?? UUID(),
+            bundleID: bundleID,
+            relativePath: canonicalPath,
+            replacementFilename: replacementFilename,
+            replacementData: replacementData
+        ))
         dismiss()
     }
 }

@@ -59,6 +59,9 @@ enum KernelPatchError: Error, LocalizedError {
     case bundleNotFound(String)
     case targetOutsideBundle(String)
     case invalidPath(String)
+    case parentDirectoryMissing(String)
+    case targetIsDirectory(String)
+    case symlinkTarget(String)
     case readFailed(String, Int32)
     case backupFailed(String)
     case writeFailed(String)
@@ -81,6 +84,12 @@ enum KernelPatchError: Error, LocalizedError {
             return "Ruta fuera del bundle: \(path)."
         case .invalidPath(let path):
             return "Ruta relativa inválida: \(path)."
+        case .parentDirectoryMissing(let path):
+            return "La carpeta destino no existe dentro del .app para: \(path). Usa una ruta relativa a la raíz del .app que apunte a un archivo (sin incluir el nombre .app)."
+        case .targetIsDirectory(let path):
+            return "La ruta apunta a una carpeta, no a un archivo: \(path). Elige un archivo dentro de esa carpeta."
+        case .symlinkTarget(let path):
+            return "La ruta es un enlace simbólico y no se puede parchear: \(path)."
         case .readFailed(let path, let code):
             return "No se pudo leer \(path) (errno=\(code))."
         case .backupFailed(let detail):
@@ -250,6 +259,7 @@ enum KernelPatchService {
 
         struct ResolvedRule {
             let rule: PatchRule
+            let relativePath: String
             let targetPath: String
         }
 
@@ -259,14 +269,11 @@ enum KernelPatchService {
             guard rule.bundleID == bundleID, rule.hasReplacement else {
                 return .failure(.invalidProject)
             }
-            let relativePath: String
-            do {
-                relativePath = try PatchPathValidator.canonicalRelativePath(rule.relativePath)
-            } catch {
+            guard let relativePath = normalizedRelativePath(rule.relativePath, appPath: appPath) else {
                 return .failure(.invalidPath(rule.relativePath))
             }
-            guard relativePath == rule.relativePath else {
-                return .failure(.invalidPath(rule.relativePath))
+            if relativePath != rule.relativePath {
+                log("[kernel-patch] normalized relative path '\(rule.relativePath)' -> '\(relativePath)' bundle=\(bundleID)")
             }
             let target = ContainerDiscoveryMerger.canonicalPath(
                 (appPath as NSString).appendingPathComponent(relativePath)
@@ -277,11 +284,12 @@ enum KernelPatchService {
             guard seenTargets.insert(target).inserted else {
                 return .failure(.invalidProject)
             }
-            resolvedRules.append(ResolvedRule(rule: rule, targetPath: target))
+            resolvedRules.append(ResolvedRule(rule: rule, relativePath: relativePath, targetPath: target))
         }
 
         struct PreparedRule {
             let rule: PatchRule
+            let relativePath: String
             let targetPath: String
             let originalExisted: Bool
             let originalData: Data?
@@ -298,6 +306,30 @@ enum KernelPatchService {
 
         var prepared: [PreparedRule] = []
         for resolvedRule in resolvedRules {
+            let parentPath = (resolvedRule.targetPath as NSString).deletingLastPathComponent
+            let parentInfo = KRWAccessProvider.bundlePathInfo(path: parentPath, allowKernelRun: false)
+            guard parentInfo.exists, parentInfo.isDirectory, !parentInfo.isSymbolicLink else {
+                try? FileManager.default.removeItem(at: backupDir)
+                log("[kernel-patch] precheck failed target=\(resolvedRule.targetPath) parent=\(parentPath) exists=\(parentInfo.exists) is_dir=\(parentInfo.isDirectory) is_link=\(parentInfo.isSymbolicLink) errno=\(parentInfo.error)")
+                if parentInfo.exists && parentInfo.isSymbolicLink {
+                    return .failure(.symlinkTarget(resolvedRule.relativePath))
+                }
+                return .failure(.parentDirectoryMissing(resolvedRule.relativePath))
+            }
+            let targetInfo = KRWAccessProvider.bundlePathInfo(path: resolvedRule.targetPath, allowKernelRun: false)
+            if targetInfo.exists {
+                if targetInfo.isSymbolicLink {
+                    try? FileManager.default.removeItem(at: backupDir)
+                    log("[kernel-patch] precheck target is symlink path=\(resolvedRule.targetPath)")
+                    return .failure(.symlinkTarget(resolvedRule.relativePath))
+                }
+                if targetInfo.isDirectory {
+                    try? FileManager.default.removeItem(at: backupDir)
+                    log("[kernel-patch] precheck target is directory path=\(resolvedRule.targetPath)")
+                    return .failure(.targetIsDirectory(resolvedRule.relativePath))
+                }
+            }
+            log("[kernel-patch] applying rule=\(resolvedRule.rule.id.uuidString) bundle=\(bundleID) relative=\(resolvedRule.relativePath) target=\(resolvedRule.targetPath) exists=\(targetInfo.exists) bytes=\(resolvedRule.rule.replacementData.count)")
             let read = KRWAccessProvider.readFileForBrowser(
                 path: resolvedRule.targetPath,
                 maxBytes: maxFileBytes,
@@ -306,7 +338,7 @@ enum KernelPatchService {
             if read.error == 0 {
                 guard !read.truncated, let original = read.data else {
                     try? FileManager.default.removeItem(at: backupDir)
-                    return .failure(.readFailed(resolvedRule.rule.relativePath, EOVERFLOW))
+                    return .failure(.readFailed(resolvedRule.relativePath, EOVERFLOW))
                 }
                 let backupFilename = "\(resolvedRule.rule.id.uuidString).original"
                 do {
@@ -316,10 +348,11 @@ enum KernelPatchService {
                     )
                 } catch {
                     try? FileManager.default.removeItem(at: backupDir)
-                    return .failure(.backupFailed(resolvedRule.rule.relativePath))
+                    return .failure(.backupFailed(resolvedRule.relativePath))
                 }
                 prepared.append(PreparedRule(
                     rule: resolvedRule.rule,
+                    relativePath: resolvedRule.relativePath,
                     targetPath: resolvedRule.targetPath,
                     originalExisted: true,
                     originalData: original,
@@ -328,6 +361,7 @@ enum KernelPatchService {
             } else if read.error == ENOENT {
                 prepared.append(PreparedRule(
                     rule: resolvedRule.rule,
+                    relativePath: resolvedRule.relativePath,
                     targetPath: resolvedRule.targetPath,
                     originalExisted: false,
                     originalData: nil,
@@ -335,7 +369,7 @@ enum KernelPatchService {
                 ))
             } else {
                 try? FileManager.default.removeItem(at: backupDir)
-                return .failure(.readFailed(resolvedRule.rule.relativePath, read.error))
+                return .failure(.readFailed(resolvedRule.relativePath, read.error))
             }
         }
 
@@ -359,7 +393,8 @@ enum KernelPatchService {
             )
             guard wrote else {
                 rollback(written)
-                return .failure(.writeFailed(item.rule.relativePath))
+                log("[kernel-patch] write failed rule=\(item.rule.id.uuidString) relative=\(item.relativePath) target=\(item.targetPath)")
+                return .failure(.writeFailed(item.relativePath))
             }
             let verify = KRWAccessProvider.readFileForBrowser(
                 path: item.targetPath,
@@ -373,13 +408,14 @@ enum KernelPatchService {
                 // Include this rule in the rollback set before restoring it.
                 written.append(item)
                 rollback(written)
-                return .failure(.writeFailed(item.rule.relativePath))
+                log("[kernel-patch] verify failed rule=\(item.rule.id.uuidString) relative=\(item.relativePath) errno=\(verify.error) truncated=\(verify.truncated)")
+                return .failure(.writeFailed(item.relativePath))
             }
             written.append(item)
             targets.append(KernelPatchTargetReceipt(
                 ruleID: item.rule.id,
                 bundleID: bundleID,
-                relativePath: item.rule.relativePath,
+                relativePath: item.relativePath,
                 targetPath: item.targetPath,
                 originalExisted: item.originalExisted,
                 backupFilename: item.backupFilename,
@@ -464,6 +500,59 @@ enum KernelPatchService {
         try? FileManager.default.removeItem(at: backupDir)
         log("[kernel-patch] restored receipt=\(receipt.id.uuidString) bundle=\(receipt.bundleID) targets=\(receipt.targets.count)")
         return .success(())
+    }
+
+    /// Normalizes a manually-entered path in the editor by stripping a leading
+    /// "<AppName>.app/" component if present. The live-bundle normalization in
+    /// `normalizedRelativePath(_:appPath:)` still runs at apply time.
+    static func normalizedRelativePathForEditing(_ raw: String) -> String? {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while value.hasPrefix("./") {
+            value.removeFirst(2)
+        }
+        var components = value.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        while components.count >= 2,
+              let first = components.first,
+              first.lowercased().hasSuffix(".app") {
+            components.removeFirst()
+        }
+        value = components.joined(separator: "/")
+        guard let canonical = try? PatchPathValidator.canonicalRelativePath(value),
+              canonical == value else {
+            return nil
+        }
+        return canonical
+    }
+
+    /// Normalizes a rule's relative path for the live .app bundle:
+    /// accepts paths copied from the bundle browser (absolute or starting
+    /// with the app folder name like "FreeFire.app/Data/...") and returns a
+    /// canonical path relative to the .app root.
+    static func normalizedRelativePath(_ raw: String, appPath: String) -> String? {
+        let canonicalApp = ContainerDiscoveryMerger.canonicalPath(appPath)
+        let appFolderName = (canonicalApp as NSString).lastPathComponent
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while value.hasPrefix("./") {
+            value.removeFirst(2)
+        }
+        if value.hasPrefix(canonicalApp + "/") {
+            value = String(value.dropFirst(canonicalApp.count + 1))
+        } else if value.hasPrefix("/") {
+            let marker = "/" + appFolderName + "/"
+            if let range = value.range(of: marker) {
+                value = String(value[range.upperBound...])
+            }
+        }
+        var components = value.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        while components.count >= 2, components.first == appFolderName {
+            components.removeFirst()
+        }
+        value = components.joined(separator: "/")
+        guard let canonical = try? PatchPathValidator.canonicalRelativePath(value),
+              canonical == value else {
+            return nil
+        }
+        return canonical
     }
 
     private static func sha256Hex(_ data: Data) -> String {

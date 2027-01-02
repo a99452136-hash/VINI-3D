@@ -146,6 +146,33 @@ enum KRWAccessProvider {
         installWindowHooksIfNeeded()
 
         let parent = (target as NSString).deletingLastPathComponent
+        var parentInfo = stat()
+        if lstat(parent, &parentInfo) != 0 {
+            let code = errno
+            log("[kernel] bundle write failed path=\(target) reason=parent_missing parent=\(parent) errno=\(code)")
+            return false
+        }
+        let parentType = UInt32(parentInfo.st_mode) & UInt32(S_IFMT)
+        if parentType == UInt32(S_IFLNK) {
+            log("[kernel] bundle write failed path=\(target) reason=parent_symlink parent=\(parent)")
+            return false
+        }
+        if parentType != UInt32(S_IFDIR) {
+            log("[kernel] bundle write failed path=\(target) reason=parent_not_directory parent=\(parent)")
+            return false
+        }
+        var targetInfo = stat()
+        if lstat(target, &targetInfo) == 0 {
+            let targetType = UInt32(targetInfo.st_mode) & UInt32(S_IFMT)
+            if targetType == UInt32(S_IFDIR) {
+                log("[kernel] bundle write failed path=\(target) reason=target_is_directory")
+                return false
+            }
+            if targetType == UInt32(S_IFLNK) {
+                log("[kernel] bundle write failed path=\(target) reason=target_symlink")
+                return false
+            }
+        }
         var ownershipTargets: [String] = []
         for candidate in [target, parent] where !candidate.isEmpty {
             var info = stat()
@@ -246,6 +273,37 @@ enum KRWAccessProvider {
         let code = errno
         log("[kernel] bundle delete failed path=\(target) errno=\(code)")
         return false
+    }
+
+    /// Returns lstat metadata for a path inside the bundle root using the
+    /// kernel-enabled process state. Used to validate patch targets before
+    /// opening the bundle window.
+    static func bundlePathInfo(
+        path: String,
+        allowKernelRun: Bool = false
+    ) -> (exists: Bool, isDirectory: Bool, isSymbolicLink: Bool, error: Int32) {
+        let canonical = ContainerDiscoveryMerger.canonicalPath(path)
+        guard canonical.hasPrefix("/private/var/containers/Bundle/") else {
+            return (false, false, false, EPERM)
+        }
+        guard lock.lock(before: Date(timeIntervalSinceNow: 0.05)) else {
+            return (false, false, false, EDEADLK)
+        }
+        defer { lock.unlock() }
+        guard canUseSandboxLocked(allowKernelRun: allowKernelRun) else {
+            return (false, false, false, EACCES)
+        }
+        var info = stat()
+        guard lstat(canonical, &info) == 0 else {
+            return (false, false, false, errno)
+        }
+        let fileType = UInt32(info.st_mode) & UInt32(S_IFMT)
+        return (
+            true,
+            fileType == UInt32(S_IFDIR),
+            fileType == UInt32(S_IFLNK),
+            0
+        )
     }
 
     // MARK: - Diagnostics probe ("Probar descubrimiento")
